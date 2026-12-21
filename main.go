@@ -30,8 +30,8 @@ func run(a []string) error {
 		}
 		return atomicFile(a[1], true, func(w io.Writer) error { _, err := fmt.Fprintln(w, id.String()); return err })
 	}
-	if !(len(a) == 3 && (a[0] == "init" || a[0] == "check") || len(a) == 4 && a[0] == "mount") {
-		return errors.New("usage: pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs check KEY CONTAINER | pqfs mount KEY CONTAINER MOUNTPOINT")
+	if !(len(a) == 3 && (a[0] == "init" || a[0] == "check") || len(a) == 4 && (a[0] == "mount" || a[0] == "migrate")) {
+		return errors.New("usage: pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs check KEY CONTAINER | pqfs migrate KEY SOURCE DEST | pqfs mount KEY CONTAINER MOUNTPOINT")
 	}
 	id, err := readKey(a[1])
 	if err != nil {
@@ -42,7 +42,7 @@ func run(a []string) error {
 		return err
 	}
 	if a[0] == "init" {
-		v := volume{path: path, to: id.Recipient(), tree: snapshot{Version: 1, Root: &entry{Children: make(map[string]*entry)}}}
+		v := volume{path: path, to: id.Recipient(), tree: snapshot{Version: 2, Root: &entry{Children: make(map[string]*entry)}}}
 		return v.save(true)
 	}
 	info, err := os.Lstat(path)
@@ -52,10 +52,13 @@ func run(a []string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("container must be a regular file")
 	}
+	if a[0] == "migrate" {
+		return migrate(path, a[3], id)
+	}
 	if a[0] == "check" {
 		v, err := load(path, id)
 		if err == nil {
-			fmt.Printf("pqfs v1 verified, %d entries\n", v.last-1)
+			fmt.Printf("pqfs v%d verified, %d entries\n", v.tree.Version, v.last-1)
 		}
 		return err
 	}

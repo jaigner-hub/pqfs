@@ -33,12 +33,56 @@ fusermount3 -u ~/pqfs-mnt
 
 Repeat just the mount command to reopen. Ctrl+C also requests unmount. Close open files and leave the mount directory first.
 
+## Container versions and migration
+
+`init` creates v2 containers. `mount` and `check` detect both versions. Writes to existing v1 volumes keep their original format. Older pqfs binaries cannot open v2.
+
+To upgrade, unmount the source and choose a new destination. Migration uses the same key, reads the v1 snapshot into memory and leaves the original intact. It refuses to replace an existing destination.
+
+```bash
+./pqfs migrate ~/.config/pqfs/demo.key ~/demo.pqfs ~/demo-v2.pqfs
+./pqfs check ~/.config/pqfs/demo.key ~/demo-v2.pqfs
+```
+
+Keep a backup and verify files through a mount before switching over.
+
+### How v2 stores data
+
+A single container starts with the v2 magic bytes, followed by independent age messages for 256 KiB chunks in sorted depth-first path order. The final age message holds a JSON index with names, sizes, ciphertext lengths and SHA-256 digests in chunk order. An eight-byte little-endian trailer gives the encrypted index length. The authenticated index binds each chunk to its position. Both mount and check verify the entire container one chunk at a time.
+
+The mounted filesystem retains the index in memory. Reads decrypt the requested chunks. Updates re-encrypt changed chunks and the index, verify and copy unchanged ciphertext, then atomically publish a new container. Allow space for a second copy. Each commit still reads and writes data proportional to the container size. Large sequential writes may involve many commits. Extending a file allocates encrypted zero-filled chunks. Open unlinked files can retain the old container inode and buffer subsequent changes in memory until close.
+
+V2 limits files to 4 GiB each and the serialized JSON index to 32 MiB. V1 keeps file contents in memory and rewrites a single age-encrypted JSON snapshot. Its 32 MiB serialized limit includes base64 and metadata, leaving under 24 MiB for raw data.
+
+## Reliability tests
+
+Run `go test -race ./...` to check concurrent writes and run the storage tests without FUSE. These tests reopen the container after a simulated disk-full error, an oversized snapshot, and a child process killed during a partial temporary-file write.
+
+After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE and GNU `timeout`. It checks that a second mount is refused, kills the test daemon with SIGKILL after a successful truncate, then detaches the mount and verifies the file after remounting.
+
+These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
+
+### Live stress tests and benchmarks
+
+Build `./pqfs` first. The live tests use Python 3.9+ and disposable data. The disk-full test additionally needs util-linux, unprivileged user and mount namespaces, and permission to mount tmpfs inside the namespace.
+
+```bash
+python3 stress.py --seed 42 --steps 1000 --crashes 10
+unshare -Urnm python3 stress.py --disk-full
+go test -run '^$' -bench 'Benchmark(Chunk)?Overwrite' -benchmem -count=3
+```
+
+The seeded workload creates, overwrites, renames, truncates and deletes files across two directories. It compares names and contents with an in-memory model every 100 operations and after remount. Each crash round targets a single 4 KiB write by watching for a partially written encrypted temporary file. After remount, an unacknowledged request may have left either the complete old or complete new record. An acknowledged write must persist. A missed interruption window fails the test.
+
+The disk-full test uses a private 1 MiB tmpfs. It checks for ENOSPC, rollback, temporary file cleanup, recovery after remount and a subsequent successful write.
+
+The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file data and include a 64 MiB case for v2. They include encryption and sync, bypass FUSE, and use the Go temporary directory. Set `TMPDIR` to benchmark a specific filesystem. The B/op column measures total allocations per update, not peak memory.
+
 ## Design and limits
 
 - [age hybrid identities](https://pkg.go.dev/filippo.io/age#HybridIdentity) use ML-KEM-768 and X25519 together to protect the file key. The Go library handles authenticated payload encryption. No standalone age executable is needed.
-- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the decrypted tree in memory. Each mutation serializes a versioned JSON snapshot, encrypts to a temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
-- The serialized limit is 32 MiB including base64 and metadata, leaving under 24 MiB for raw files. Memory use can be several times that. Each write costs time proportional to the whole tree. The next design step for larger volumes is authenticated chunk storage with crash-consistent metadata.
+- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree. Each mutation writes a private temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
 - Only regular files and directories are supported. Names must be UTF-8 and nesting is limited to 128 levels. Permissions are fixed at 0600 and 0700. Timestamps, ownership changes, links, and extended attributes are not persisted.
 - Use one local path in a trusted directory. Keep the adjacent .lock file in place. Avoid hard links, concurrent external modifications, and cloud sync during use. The lock coordinates pqfs mounts by path.
-- File names and contents are encrypted at rest. Container size and update timing remain visible. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
+- File names and contents are encrypted at rest. Container size and update timing remain visible. V2 also exposes format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
 - age does not authenticate the sender or prevent rollback. Anyone with the recipient public key can construct a replacement. The check command verifies decryption and format, not provenance or freshness. This prototype has not undergone a security audit.

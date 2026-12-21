@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,10 @@ import (
 const maxSnapshot = 32 << 20
 
 type entry struct {
+	Size     int64   `json:"size,omitempty"`
+	Blocks   []block `json:"blocks,omitempty"`
+	opens    int
+	pinned   *os.File
 	Data     []byte            `json:"data,omitempty"`
 	Children map[string]*entry `json:"children"` // null identifies a regular file
 	ino      uint64
@@ -32,6 +35,7 @@ type snapshot struct {
 
 type volume struct {
 	sync.Mutex
+	id   *age.HybridIdentity
 	path string
 	to   *age.HybridRecipient
 	tree snapshot
@@ -45,6 +49,13 @@ func validName(name string) bool {
 func (v *volume) validate(e *entry, depth int) error {
 	if e == nil || depth > 128 || (e.Children != nil && len(e.Data) > 0) {
 		return errors.New("invalid directory tree")
+	}
+	if v.tree.Version == 1 {
+		if e.Size != 0 || len(e.Blocks) > 0 {
+			return errFormat
+		}
+	} else if v.tree.Version != 2 || len(e.Data) > 0 || e.Size < 0 || e.Size > maxFileSize || (e.Children != nil && e.Size != 0) || len(e.Blocks) != blockCount(e.Size) {
+		return errFormat
 	}
 	if e.ino == 0 {
 		v.last++
@@ -67,17 +78,16 @@ func load(path string, id *age.HybridIdentity) (*volume, error) {
 		return nil, err
 	}
 	defer f.Close()
-	r, err := age.Decrypt(f, id)
-	if err != nil {
+	var prefix [len(magic)]byte
+	if _, err = f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
-	// Consume the authenticated stream through EOF before using any plaintext.
-	b, err := io.ReadAll(io.LimitReader(r, maxSnapshot+1))
+	if string(prefix[:]) == magic {
+		return loadV2(path, f, id)
+	}
+	b, err := decrypt(f, id, maxSnapshot)
 	if err != nil {
 		return nil, err
-	}
-	if len(b) > maxSnapshot {
-		return nil, syscall.EFBIG
 	}
 	v := &volume{path: path, to: id.Recipient()}
 	if err = json.Unmarshal(b, &v.tree); err != nil {
@@ -135,6 +145,9 @@ func (v *volume) save(create bool) error {
 	if err := v.validate(v.tree.Root, 0); err != nil {
 		return err
 	}
+	if v.tree.Version == 2 {
+		return v.saveV2(create)
+	}
 	b, err := json.Marshal(v.tree)
 	if err != nil {
 		return err
@@ -143,14 +156,7 @@ func (v *volume) save(create bool) error {
 		return syscall.ENOSPC
 	}
 	return atomicFile(v.path, create, func(f io.Writer) error {
-		w, err := age.Encrypt(f, v.to)
-		if err != nil {
-			return err
-		}
-		if _, err = io.Copy(w, bytes.NewReader(b)); err != nil {
-			return err
-		}
-		return w.Close()
+		return encrypt(f, v.to, b)
 	})
 }
 

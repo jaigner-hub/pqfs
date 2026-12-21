@@ -33,9 +33,10 @@ func TestContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "distinctive-private-filename"
-	v.tree.Root.Children[name] = &entry{Data: []byte("private message")}
-	if err = v.save(false); err != nil {
-		t.Fatal(err)
+	v.tree.Root.Children[name] = &entry{}
+	file := &node{v: v, e: v.tree.Root.Children[name]}
+	if _, errno := file.Write(t.Context(), nil, []byte("private message"), 0); errno != 0 {
+		t.Fatal(errno)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -55,11 +56,13 @@ func TestContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := &node{v: v, e: v.tree.Root.Children[name]}
+	file = &node{v: v, e: v.tree.Root.Children[name]}
 	v.path = filepath.Join(d, "missing", "box")
-	if _, errno := file.Write(t.Context(), nil, []byte("changed"), 0); errno == 0 || string(file.e.Data) != "private message" {
+	if _, errno := file.Write(t.Context(), nil, []byte("changed completely"), 0); errno == 0 {
 		t.Fatal("failed write did not roll back")
 	}
+	v.path = path
+	checkChunks(t, file, []byte("private message"))
 	b[len(b)-1] ^= 1
 	for _, data := range [][]byte{b, b[:len(b)-1]} {
 		if err = os.WriteFile(path, data, 0600); err != nil {
