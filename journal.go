@@ -85,7 +85,12 @@ func loadLog(path string, f *os.File, id *age.HybridIdentity) (*volume, error) {
 		return nil, err
 	}
 	v := &volume{path: path, id: id, to: id.Recipient()}
-	if json.Unmarshal(data, &v.tree) != nil || v.tree.Version != 3 || v.tree.Generation != h.generation || v.tree.Index != h.index || v.tree.Root == nil || v.tree.Root.Children == nil {
+	version, wrapped, err := readLogHeader(f)
+	if err != nil {
+		return nil, err
+	}
+	v.envelope = wrapped
+	if json.Unmarshal(data, &v.tree) != nil || v.tree.Version != version || v.tree.Generation != h.generation || v.tree.Index != h.index || v.tree.Root == nil || v.tree.Root.Children == nil {
 		return nil, errFormat
 	}
 	if err = v.validate(v.tree.Root, 0); err != nil {
@@ -131,7 +136,7 @@ func loadLog(path string, f *os.File, id *age.HybridIdentity) (*volume, error) {
 func (v *volume) saveLog(create bool, source *os.File) error {
 	if create {
 		return atomicContainer(v.path, true, func(f *os.File) error {
-			if _, err := f.WriteString(logMagic); err != nil {
+			if err := v.writeLogHeader(f); err != nil {
 				return err
 			}
 			return v.appendLog(f, source, logStart)
@@ -200,11 +205,26 @@ func (v *volume) appendLog(f logFile, source *os.File, end int64) (err error) {
 	}()
 	var encoded bytes.Buffer
 	var scratch, zero []byte
+	rekey := source != nil && v.id != nil && v.id.Recipient().String() != v.to.String()
 	err = next.Root.walk(func(e *entry) error {
 		for i := range e.Blocks {
 			b := &e.Blocks[i]
 			var data []byte
-			if source != nil {
+			if rekey {
+				// Import into a fresh identity one bounded chunk at a time.
+				plain, readErr := v.decode(source, e, i)
+				if readErr != nil {
+					return readErr
+				}
+				b.dirty = plain
+				err := v.encodeBlock(b, len(plain), &encoded, &zero)
+				clear(plain)
+				b.dirty = nil
+				if err != nil {
+					return err
+				}
+				data = encoded.Bytes()
+			} else if source != nil {
 				if scratch == nil {
 					scratch = make([]byte, chunkSize+ageOverhead)
 				}
@@ -295,15 +315,17 @@ func compact(path, dest string, id *age.HybridIdentity) error {
 	switch string(prefix[:]) {
 	case magic:
 		v, err = loadV2(path, f, id)
-	case logMagic:
+	case logMagic, portableMagic:
 		v, err = loadLog(path, f, id)
 	default:
-		return errors.New("compact requires a v2 or v3 source")
+		return errors.New("compact requires a v2, v3 or v4 source")
 	}
 	if err != nil {
 		return err
 	}
-	v.tree.Version = 3
+	if v.tree.Version == 2 {
+		v.tree.Version = 3
+	}
 	v.tree.Generation = 0
 	v.path = dest
 	return v.saveLog(true, f)
@@ -338,7 +360,7 @@ func (v *volume) maybeCompact(source *os.File, minimum int64) error {
 		return errFormat
 	}
 	err = atomicContainer(v.path, false, func(dst *os.File) error {
-		if _, err := dst.WriteString(logMagic); err != nil {
+		if err := packed.writeLogHeader(dst); err != nil {
 			return err
 		}
 		return packed.appendLog(dst, source, logStart)

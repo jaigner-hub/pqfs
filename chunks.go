@@ -74,7 +74,7 @@ func (e *entry) layout() (int64, error) {
 	return pos, err
 }
 
-func decrypt(r io.Reader, id *age.HybridIdentity, limit int) ([]byte, error) {
+func decrypt(r io.Reader, id age.Identity, limit int) ([]byte, error) {
 	stream, err := age.Decrypt(r, id)
 	if err != nil {
 		return nil, err
@@ -92,7 +92,7 @@ func decrypt(r io.Reader, id *age.HybridIdentity, limit int) ([]byte, error) {
 	return data, nil
 }
 
-func encrypt(w io.Writer, to *age.HybridRecipient, data []byte) error {
+func encrypt(w io.Writer, to age.Recipient, data []byte) error {
 	stream, err := age.Encrypt(w, to)
 	if err != nil {
 		return err
@@ -351,7 +351,14 @@ func migrate(path, dest string, id *age.HybridIdentity) error {
 	}
 	v.tree.Version = 2
 	v.path = dest
-	err = v.tree.Root.walk(func(e *entry) error {
+	if err := v.splitInline(); err != nil {
+		return err
+	}
+	return v.save(true)
+}
+
+func (v *volume) splitInline() error {
+	return v.tree.Root.walk(func(e *entry) error {
 		e.Size = int64(len(e.Data))
 		for part := range slices.Chunk(e.Data, chunkSize) {
 			e.Blocks = append(e.Blocks, block{dirty: part})
@@ -359,10 +366,6 @@ func migrate(path, dest string, id *age.HybridIdentity) error {
 		e.Data = nil
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return v.save(true)
 }
 
 func (v *volume) encodeBlock(b *block, size int, encoded *bytes.Buffer, zero *[]byte) error {

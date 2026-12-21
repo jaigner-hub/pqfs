@@ -8,22 +8,24 @@ import (
 	"log/syslog"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
+
+	"filippo.io/age"
 )
 
 // Re-exec in a new session without inheriting the terminal or the caller's
-// output pipes. The worker alone opens the key, lock and FUSE connection.
-func backgroundMount(args []string, compaction string) error {
+// output pipes. Only the worker opens the lock and FUSE connection.
+func backgroundMount(args []string, mountpoint string, id *age.HybridIdentity) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	worker := []string{"--mount-worker"}
-	if compaction != "" {
-		worker = append(worker, compaction)
-	}
-	cmd := exec.Command("/proc/self/exe", append(worker, args...)...)
+	cmd := exec.Command("/proc/self/exe", append([]string{"--mount-worker"}, args...)...)
+	// os/exec delivers this reader through an anonymous pipe. No passphrase
+	// or key material is included in argv or the environment.
+	cmd.Stdin = strings.NewReader(id.String())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{w}
 	err = cmd.Start()
@@ -49,7 +51,7 @@ func backgroundMount(args []string, compaction string) error {
 		return errors.New("mount worker exited before readiness")
 	}
 	cmd.Process.Release()
-	fmt.Printf("mounted %s\n", args[2])
+	fmt.Printf("mounted %s\n", mountpoint)
 	return nil
 }
 
@@ -64,14 +66,28 @@ func mountWorker(args []string) error {
 		defer logger.Close()
 		log.SetOutput(logger)
 	}
-	var compaction string
-	if len(args) == 4 {
-		compaction = args[0]
-		args = args[1:]
-	}
-	err := runWithStatus(append([]string{"mount"}, args...), status, compaction)
+	err := startWorker(args, status)
 	if err != nil {
 		fmt.Fprintf(status, "mount failed: %v", err)
 	}
 	return err
+}
+
+func startWorker(args []string, status *os.File) error {
+	opts, paths, err := parseMount(args)
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxKeySize+1))
+	os.Stdin.Close()
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	id, err := parseKey(data)
+	if err != nil {
+		return err
+	}
+	clear(data)
+	return serveMount(paths, id, opts, status)
 }

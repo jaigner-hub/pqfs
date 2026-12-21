@@ -112,7 +112,8 @@ def interrupted_file(path):
         try:
             f.close()
         except OSError as exc:
-            if exc.errno != errno.ENOTCONN:
+            # The killed FUSE worker may abort a pending close request.
+            if exc.errno not in (errno.ENOTCONN, errno.ECONNABORTED):
                 raise
 
 

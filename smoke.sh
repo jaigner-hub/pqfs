@@ -104,4 +104,14 @@ grep -q 'Estimated reclaimable bytes:' "$tmp/info"
 ./pqfs unmount "$mnt"
 ./pqfs status > "$tmp/mounts"
 if grep -Fq "$mnt" "$tmp/mounts"; then exit 1; fi
+# Read-only mounts must leave even the v3 journal and commit slots untouched.
+cp "$tmp/log.pqfs" "$tmp/before"
+./pqfs mount --read-only "$key" "$tmp/log.pqfs" "$mnt"
+[[ $(cat "$mnt/note") == sample ]]
+if touch "$mnt/blocked" 2>/dev/null || rm "$mnt/note" 2>/dev/null; then exit 1; fi
+./pqfs unmount "$mnt"
+cmp "$tmp/log.pqfs" "$tmp/before"
+# Foreground mode should exit by itself without an explicit unmount.
+timeout 8 ./pqfs mount --foreground --idle-timeout 500ms "$key" "$tmp/log.pqfs" "$mnt"
+if mountpoint -q "$mnt"; then exit 1; fi
 echo 'Live FUSE test passed'

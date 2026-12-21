@@ -6,17 +6,22 @@ the CLI, threat model, and current limits.
 
 ## Code map
 
-- `main.go` dispatches commands, owns the mount lock and handles signals.
-  `background.go` starts the detached worker and reports readiness or errors.
+- `main.go` dispatches commands. `keys.go` handles terminal prompts, age
+  passphrase protection and atomic replacement of an existing identity.
+- `mount.go` parses mount options, owns the lock and handles signals and
+  idle unmounting. `background.go` starts the detached worker, transfers
+  the unlocked identity through a pipe and reports readiness or errors.
 - `management.go` implements `status`, `unmount` and `info`. It reads Linux
   mountinfo and resolves the container through the worker's lock descriptor.
 - `store.go` handles format detection, v1 snapshots, shared tree validation
   and atomic file publication. `chunks.go` handles age streams, v2 packing,
   chunk updates, open unlinked files and v1 migration.
-- `journal.go` handles v3 commits, recovery and both compaction modes.
+- `journal.go` handles v3 and v4 commits, recovery and compaction.
+  `portable.go` handles the v4 key envelope, embedded-key migration,
+  passphrase replacement and the shared mount lock.
 - `fs.go` implements go-fuse callbacks, inode handling and mutation rollback.
 - Go tests cover the storage formats, recovery, management and benchmarks
-  without FUSE. `smoke.sh` and `stress.py` exercise the compiled binary on FUSE.
+  without FUSE. `smoke.sh`, `portable_smoke.py` and `stress.py` use live FUSE.
 
 ## Build and verify
 
@@ -41,6 +46,9 @@ of free temporary space. On WSL2 the sandbox may hide the
 device even when the host supports FUSE. Use an authorized host session for
 the live test. If unavailable, run the other checks and report the skipped test.
 
+Run `python3 portable_smoke.py` for v4 or passphrase changes. This test uses
+a pseudo-terminal and disposable passwords to exercise both CLI forms.
+
 For live randomized writes and crash recovery, run `python3 stress.py` for
 v2 and `python3 stress.py --incremental` for v3. The harness uses foreground
 mounts so it can kill the correct worker. Run disk-full tests only on the
@@ -51,19 +59,30 @@ isolated tmpfs described in the README. Report unavailable live checks.
 - Use age's hybrid ML-KEM-768 + X25519 identity and recipient APIs. Keep
   encryption and authentication in the library. Never log secret keys or
   plaintext contents, or write decrypted snapshots to temporary files.
+- Keep passphrases and unlocked identities out of arguments and environment
+  variables. Prompt via the controlling terminal before detaching. Preserve
+  the hybrid identity across passphrase changes and test failed changes.
 - Keep key and container creation exclusive and private (0600). Use generated
   test keys. Keep local keys, containers, lock files, binaries, and toolchains
   out of version control.
 - Read each authenticated stream through EOF before using its plaintext.
   Reject unknown versions, invalid trees and oversized data. The 32 MiB
   serialized JSON limit includes base64 file data in v1 and applies to the
-  index in v2 and v3. Chunked formats use 256 KiB chunks and a 4 GiB file
+  index in v2 through v4. Chunked formats use 256 KiB chunks and a 4 GiB file
   limit. Null `children` denotes a file and an empty object denotes a directory.
-- Keep `init` on v2 and `init-log` on v3. Preserve the source and create an
-  exclusive destination for `migrate` (v1 to v2) and `compact` (v2 or v3 to v3).
+- `init CONTAINER` creates v4 with a mandatory passphrase. Preserve separate
+  keys with `init KEY CONTAINER` (v2) and `init-log KEY CONTAINER` (v3).
+  Migration and manual compaction must leave sources intact and create
+  exclusive destinations. `migrate --embed` re-encrypts under a new identity.
+- Keep the protected identity in the first v4 page and preserve it across
+  compaction. Lock and verify the unmounted container before `passwd`.
+  Atomically replace the file without leaving a previous key slot.
 - Background mounting is the default. Signal readiness only after FUSE starts
   serving. Preserve `--foreground` and keep mount source metadata compatible
   with `status`. Refuse unrelated or stacked mounts in `unmount`.
+- Enforce read-only mounts through the kernel and FUSE callbacks. Keep
+  the sidecar lock and skip compaction. Update idle activity under the
+  volume lock and release it before asking FUSE to unmount.
 - Hold the volume mutex across mutation, save, and any undo. Keep the sidecar
   lock for the mount lifetime because replacement changes the container inode.
 - For atomic replacement, finish encryption, sync and close the temporary
@@ -71,11 +90,11 @@ isolated tmpfs described in the README. Report unavailable live checks.
   failure before publication. After publication, a directory sync failure
   leaves durability uncertain. Reverting
   memory at that point would make it disagree with the visible file.
-- For v3, sync appended chunks and the encrypted index before writing and
+- For v3 and v4, sync appended chunks and the encrypted index before writing and
   syncing the alternate commit record. Verify the selected generation and
   its live chunks. Reject corrupt committed data. If publication is uncertain,
   preserve both payloads and block further writes and fsync until remount.
-- V3 auto-compaction defaults on. Preserve the per-mount opt-out and test
+- Writable v3 and v4 mounts default to automatic compaction. Preserve the per-mount opt-out and test
   both modes. Compact after a committed write when at least 64 MiB and 50%
   of the container are reclaimable. Preserve live handles and install new
   positions only after replacement. A maintenance failure must never undo

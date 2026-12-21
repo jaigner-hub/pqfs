@@ -13,67 +13,95 @@ go test ./...
 bash smoke.sh
 ```
 
-The example uses `init` for v2. For incremental writes and automatic compaction, use `init-log` instead. Choose one when creating the container. Both use the same mount and management commands.
+### One file and a passphrase (v4)
 
-Create a key and container once. Keep the secret key separate from the container and back it up securely. The key is an unencrypted age hybrid identity. Losing it means losing access.
-
-```bash
-mkdir -m 700 -p ~/.config/pqfs ~/pqfs-mnt
-./pqfs keygen ~/.config/pqfs/demo.key
-./pqfs init ~/.config/pqfs/demo.key ~/demo.pqfs
-./pqfs mount ~/.config/pqfs/demo.key ~/demo.pqfs ~/pqfs-mnt
-```
-
-By default, `mount` waits for the container check and FUSE startup, then returns to your shell. A detached pqfs process serves the filesystem and holds the container lock until unmount. Startup errors go to your terminal. You can use the mount immediately in the same terminal.
+Create the empty mountpoint and initialize the container once. Choose a long, unique passphrase and store it securely. There is no password reset. Each command that unlocks a protected identity prompts on the controlling terminal with echo disabled.
 
 ```bash
+mkdir -m 700 -p ~/pqfs-mnt
+./pqfs init ~/vault.pqfs
+./pqfs mount ~/vault.pqfs ~/pqfs-mnt
 echo hello > ~/pqfs-mnt/greeting
 cat ~/pqfs-mnt/greeting
 ./pqfs status
-./pqfs info ~/.config/pqfs/demo.key ~/demo.pqfs
 ./pqfs unmount ~/pqfs-mnt
-./pqfs check ~/.config/pqfs/demo.key ~/demo.pqfs
+./pqfs check ~/vault.pqfs
 ```
 
-Close open files and leave the mount directory before unmounting. Repeat just the mount command to reopen. Background mounting requires Linux procfs at `/proc`. The worker sends runtime logs to local syslog when available. If there is no syslog service, use foreground mode to see runtime warnings.
+To reopen, repeat only the mount command. The shell returns after verification and FUSE startup. A detached worker serves the mount. Close files and leave the directory before unmounting. **Unmount before copying or backing up a volume.** With v4 you only need to move the `.pqfs` file. The adjacent `.lock` file coordinates local access, contains no key material and can be recreated at the destination. Leave it in place while pqfs is using the volume.
 
-For debugging or a service manager, run `./pqfs mount --foreground KEY CONTAINER MOUNTPOINT`. In foreground mode Ctrl+C requests unmount. Sending SIGTERM to either type of worker also requests unmount.
+### Separate key and container (v2 or v3)
+
+Keep the key on a separate device if you want possession of the container alone to be insufficient for attempting passphrase guesses. Back up both files securely. Use `init-log KEY CONTAINER` for incremental v3 or `init KEY CONTAINER` for packed v2. Existing plain and passphrase-protected key files work unchanged.
+
+```bash
+mkdir -m 700 -p ~/.config/pqfs ~/pqfs-mnt
+./pqfs keygen --passphrase ~/.config/pqfs/demo.key
+./pqfs init-log ~/.config/pqfs/demo.key ~/demo.pqfs
+./pqfs mount ~/.config/pqfs/demo.key ~/demo.pqfs ~/pqfs-mnt
+./pqfs unmount ~/pqfs-mnt
+```
 
 ## Command reference
 
-Run these commands with `./pqfs` from the build directory.
+Run these commands with `./pqfs` from the build directory. Where `[KEY]` appears, omit it for v4 and supply the separate identity file for v1–v3.
 
 | Command | Purpose |
 | --- | --- |
-| `keygen KEY` | Create a private identity file |
-| `init KEY CONTAINER` | Create a v2 container |
-| `init-log KEY CONTAINER` | Create a v3 container |
-| `mount [--foreground] [--no-auto-compact] KEY CONTAINER MOUNTPOINT` | Mount in an empty directory |
+| `init CONTAINER` | Create a passphrase-protected v4 volume with a fresh embedded identity |
+| `keygen [--passphrase] KEY` | Create a separate identity, unencrypted unless the flag is supplied |
+| `init KEY CONTAINER` | Create a separate-key v2 volume |
+| `init-log KEY CONTAINER` | Create a separate-key v3 volume |
+| `passwd KEY_OR_CONTAINER` | Add or change a separate key's passphrase, or change the passphrase on an unmounted v4 file |
+| `mount [--foreground] [--read-only] [--idle-timeout DURATION] [--no-auto-compact] [KEY] CONTAINER MOUNTPOINT` | Mount in an empty directory |
 | `status` | List visible pqfs mounts |
-| `info KEY CONTAINER` | Verify the snapshot and show space usage |
-| `check KEY CONTAINER` | Verify the snapshot and show the entry count |
+| `info [KEY] CONTAINER` | Verify the snapshot and show space usage |
+| `check [KEY] CONTAINER` | Verify the snapshot and show the entry count |
 | `unmount MOUNTPOINT` | Detach the filesystem |
+| `migrate --embed KEY SOURCE DEST` | Copy v1, v2 or v3 into a fresh v4 volume |
 | `migrate KEY SOURCE DEST` | Copy v1 into a new v2 container |
 | `compact KEY SOURCE DEST` | Copy live v2 or v3 data into a new v3 container |
+| `compact SOURCE DEST` | Copy live v4 data into a new v4 container with the same protected identity |
+
+## Passphrase protection and recovery
+
+V4 generates an age hybrid identity in memory. The first 4 KiB page contains the v4 magic, a little-endian 32-bit envelope length and the identity encrypted with age's scrypt passphrase mode. The rest follows the v3 journal layout with version 4 in the encrypted index. The launcher unlocks the identity before starting the detached worker and sends it through an anonymous pipe. The unlocked identity stays in worker memory during use.
+
+The file data and index use age's hybrid ML-KEM-768 and X25519 recipients. **The passphrase protects the embedded identity.** Anyone with a v4 file can try guesses offline. The hybrid recipient cannot compensate for a weak passphrase. Scrypt uses a work factor of 18 (about 256 MiB of temporary working memory). A forgotten passphrase or damaged key envelope can make the entire file unreadable, even if both journal records are intact. Maintain verified backups.
+
+To change a v4 passphrase, unmount and run `./pqfs passwd ~/vault.pqfs`. To protect a plain separate key or change its passphrase, use `./pqfs passwd ~/.config/pqfs/demo.key`. Both preserve the hybrid identity. For v4, pqfs verifies the live snapshot, rewraps the identity and copies the remaining ciphertext into a private replacement before atomic publication. Allow space for another full container. Older copies still unlock with their old credentials. Changing a passphrase does not revoke previously copied identities or securely erase previous files.
+
+Background mounting requires Linux procfs at `/proc`. The worker logs to local syslog when available. Use `--foreground` for terminal diagnostics. Ctrl+C in foreground mode or SIGTERM to the worker requests unmount.
+
+## Read-only access and idle unmounting
+
+```bash
+./pqfs mount --read-only --idle-timeout 15m ~/vault.pqfs ~/pqfs-mnt
+```
+
+Use either option independently or combine them with `--foreground`. Read-only mode rejects changes through FUSE and skips compaction. It still takes the exclusive mount lock, so pqfs needs access to create or open the adjacent `.lock` file for writing. Explicit `--auto-compact` conflicts with `--read-only`.
+
+Idle unmounting is off by default. Supply a positive Go duration such as `30s`, `15m` or `1h30m`. Filesystem requests reaching pqfs reset the timer, including directory listings and metadata lookups. Background tools can keep the mount active. When the timer expires, pqfs requests a normal unmount. If files are open or a process is in the directory, the mount can stay accessible. The worker retries after another idle interval (at least one second). For immediate closure, leave the directory, close files and use `pqfs unmount`.
 
 ## Mount management and space usage
 
 - `pqfs status` lists pqfs mounts visible in the current Linux mount namespace. It reads procfs without a key. The mount source exposes the format, PID and lock descriptor number. The container path comes from the worker’s open lock descriptor. Missing details appear as `-` on older mounts or when procfs access is restricted.
 - `pqfs unmount MOUNTPOINT` checks for a pqfs mount before calling `fusermount3 -u`. It refuses unrelated or stacked mounts. Close open files first. You can also use it to detach a disconnected pqfs mount after a worker crash.
-- `pqfs info KEY CONTAINER` verifies the live snapshot and reports file and directory counts, logical file bytes and container length. V2 and v3 include live chunk counts and ciphertext bytes. V3 adds generation, index size, unpublished tail and estimated reclaimable bytes. The estimate counts superseded data, old indexes, alignment gaps and any unpublished tail. Actual savings depend on the new index size and filesystem allocation. For stable numbers, stop writes during inspection.
+- `pqfs info [KEY] CONTAINER` verifies the live snapshot and reports file and directory counts, logical file bytes and container length. V2 through v4 include live chunk counts and ciphertext bytes. V3 and v4 add generation, index size, unpublished tail and estimated reclaimable bytes. The estimate counts superseded data, old indexes, alignment gaps and any unpublished tail. Actual savings depend on the new index size and filesystem allocation. For stable numbers, stop writes during inspection.
 
 ## Container versions and migration
 
-`mount`, `info` and `check` detect v1, v2 and v3. Mounting preserves the existing format. Check the format with `info` before choosing a conversion command. A v2 container from the quick start can go straight to `compact`.
-
-To upgrade, unmount the source and choose a new destination. Migration uses the same key, reads the v1 snapshot into memory and leaves the original intact. It refuses to replace an existing destination.
+Mounting preserves the existing format. To switch from a separate key to a single file, unmount and choose a new destination. This example works with v1, v2 and v3 sources.
 
 ```bash
-./pqfs migrate ~/.config/pqfs/demo.key ~/legacy-v1.pqfs ~/demo-v2.pqfs
-./pqfs check ~/.config/pqfs/demo.key ~/demo-v2.pqfs
+./pqfs migrate --embed ~/.config/pqfs/demo.key ~/demo.pqfs ~/portable.pqfs
+./pqfs check ~/portable.pqfs
+./pqfs mount --read-only ~/portable.pqfs ~/pqfs-mnt
 ```
 
-Keep a backup and verify files through a mount before switching over.
+The conversion generates a new identity and prompts for a new passphrase. It re-encrypts live data so the old key cannot open the new file. V1 requires its snapshot in memory. V2 and v3 data are processed one chunk at a time. Migration and manual compaction refuse existing destinations and leave the source intact. Verify your files and backups before retiring the original. Older binaries cannot open v4.
+
+To stay with separate keys, use `./pqfs migrate KEY SOURCE DEST` for v1 to v2 or `./pqfs compact KEY SOURCE DEST` for v2 to v3.
 
 ### How v2 stores data
 
@@ -83,28 +111,20 @@ The mounted filesystem retains the index in memory. Reads decrypt the requested 
 
 V2 limits files to 4 GiB each and the serialized JSON index to 32 MiB. V1 keeps file contents in memory and rewrites a single age-encrypted JSON snapshot. Its 32 MiB serialized limit includes base64 and metadata, leaving under 24 MiB for raw data.
 
-### Experimental v3 incremental storage
+### Incremental storage in v3 and v4
 
-Use disposable data. Create a new log container or copy an unmounted v2 or v3 volume into a new v3 file. The compact command verifies the source and copies only live ciphertext into an exclusive destination. It leaves the source intact. For v1, first migrate to v2. Older binaries cannot read v3.
-
-```bash
-./pqfs init-log ~/.config/pqfs/demo.key ~/new-log.pqfs
-./pqfs compact ~/.config/pqfs/demo.key ~/demo-v2.pqfs ~/demo-v3.pqfs
-./pqfs check ~/.config/pqfs/demo.key ~/demo-v3.pqfs
-```
-
-V3 retains the v2 chunk size, file limit and index limit. Each mutation appends changed chunks and a complete encrypted index containing chunk positions and a generation number. After syncing these bytes, pqfs writes and syncs a commit record in the alternate 4 KiB slot. A record contains the generation, index position and length plus a SHA-256 checksum for detecting torn writes. The encrypted index authenticates the generation and position. The checksum provides no protection against malicious replacement.
+Both versions retain the v2 chunk size, file limit and index limit. Each mutation appends changed chunks and a complete encrypted index containing chunk positions and a generation number. After syncing these bytes, pqfs writes and syncs a commit record in the alternate 4 KiB slot. A record contains the generation, index position and length plus a SHA-256 checksum for detecting torn writes. The encrypted index authenticates the generation and position. The checksum provides no protection against malicious replacement.
 
 On open, pqfs selects the highest generation with a valid record checksum and verifies its index and all live chunks. A damaged slot can cause recovery of an older generation. Corrupt data referenced by the selected record fails verification. An unpublished tail is ignored and reclaimed on the next write. After a publication I/O error, writes and fsync return EIO until remount. Unmount, preserve a copy and check the volume before resuming.
 
-**Watch free space.** Each commit appends data, including deletions. Old ciphertext and indexes remain recoverable with the key. Commit counters, record locations and growth reveal activity. To reclaim space, compact to a new path and verify that copy before switching. Compaction does not securely erase history in the original or in backups. Unmount before copying a v3 container because its commit slots change in place.
+**Watch free space.** Each commit appends data, including deletions. Old ciphertext and indexes remain recoverable with the key. Commit counters, record locations and growth reveal activity. To reclaim space, compact to a new path and verify that copy before switching. Compaction does not securely erase history in the original or in backups. Unmount before copying a journaled container because its commit slots change in place.
 
-### Automatic compaction in v3
+### Automatic compaction in v3 and v4
 
-V3 mounts compact automatically in both background and foreground mode. V1 and v2 are unchanged. To disable compaction for one mount, use the following command.
+Writable v3 and v4 mounts compact automatically in both background and foreground mode. V1 and v2 are unchanged. To disable compaction for one mount, use the following command.
 
 ```bash
-./pqfs mount --no-auto-compact ~/.config/pqfs/demo.key ~/demo-v3.pqfs ~/pqfs-mnt
+./pqfs mount --no-auto-compact ~/vault.pqfs ~/pqfs-mnt
 ```
 
 The existing `--auto-compact` flag still works. With automatic compaction enabled, pqfs checks after each successful commit and compacts when at least 64 MiB and at least half of the container are reclaimable. It verifies the committed data, builds a private replacement in the same directory and atomically replaces the container. This pauses filesystem operations and requires room for the packed copy. Open unlinked files may keep the previous inode allocated until close. If compaction fails before replacement, the committed write remains intact and pqfs logs a warning and disables automatic compaction until remount.
@@ -114,6 +134,8 @@ The existing `--auto-compact` flag still works. With automatic compaction enable
 Run `go test -race ./...` to check concurrent writes and run the storage tests without FUSE. These tests reopen the container after a simulated disk-full error, an oversized snapshot, and a child process killed during a partial temporary-file write.
 
 After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE, GNU `timeout` and about 70 MiB of free temporary space for the compaction test. It checks startup, error reporting, mount management and lock enforcement. It kills the daemon after a successful truncate and verifies the file after remounting. It also creates reclaimable v3 data with compaction disabled, then confirms that a normal remount reclaims space on the next commit.
+
+Run `python3 portable_smoke.py` for interactive v4 testing through a pseudo-terminal and FUSE. It exercises hidden prompts, wrong passwords, mounted password-change refusal, compaction, standalone copying and migration. It uses disposable credentials and requires similar temporary space.
 
 These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
 
@@ -141,5 +163,5 @@ The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file
 - [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree. In v1 and v2 each mutation writes a private temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
 - Only regular files and directories are supported. Names must be UTF-8 and nesting is limited to 128 levels. Permissions are fixed at 0600 and 0700. Timestamps, ownership changes, links, and extended attributes are not persisted.
 - Use one local path in a trusted directory. Keep the adjacent .lock file in place. Avoid hard links, concurrent external modifications, and cloud sync during use. The lock coordinates pqfs mounts by path.
-- File names and contents are encrypted at rest. Container size and update timing remain visible. V2 and v3 also expose format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
+- File names and contents are encrypted at rest. Container size and update timing remain visible. V2 through v4 also expose format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
 - age does not authenticate the sender or prevent rollback. Anyone with the recipient public key can construct a replacement. The check command verifies decryption and format, not provenance or freshness. This prototype has not undergone a security audit.

@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"filippo.io/age"
@@ -36,14 +36,17 @@ type snapshot struct {
 }
 
 type volume struct {
+	envelope []byte // v4 encrypted identity only
 	sync.Mutex
-	id          *age.HybridIdentity
-	path        string
-	to          *age.HybridRecipient
-	tree        snapshot
-	last        uint64
-	uncertain   bool
-	autoCompact bool
+	id           *age.HybridIdentity
+	path         string
+	to           *age.HybridRecipient
+	tree         snapshot
+	last         uint64
+	uncertain    bool
+	autoCompact  bool
+	readOnly     bool
+	lastActivity time.Time
 }
 
 func validName(name string) bool {
@@ -58,7 +61,7 @@ func (v *volume) validate(e *entry, depth int) error {
 		if e.Size != 0 || len(e.Blocks) > 0 {
 			return errFormat
 		}
-	} else if (v.tree.Version != 2 && v.tree.Version != 3) || len(e.Data) > 0 || e.Size < 0 || e.Size > maxFileSize || (e.Children != nil && e.Size != 0) || len(e.Blocks) != blockCount(e.Size) {
+	} else if (v.tree.Version < 2 || v.tree.Version > 4) || len(e.Data) > 0 || e.Size < 0 || e.Size > maxFileSize || (e.Children != nil && e.Size != 0) || len(e.Blocks) != blockCount(e.Size) {
 		return errFormat
 	}
 	if e.ino == 0 {
@@ -90,7 +93,7 @@ func loadFile(path string, f *os.File, id *age.HybridIdentity) (*volume, error) 
 	if _, err := f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
-	if string(prefix[:]) == logMagic {
+	if string(prefix[:]) == logMagic || string(prefix[:]) == portableMagic {
 		return loadLog(path, f, id)
 	}
 	if string(prefix[:]) == magic {
@@ -160,7 +163,7 @@ func (v *volume) save(create bool) error {
 	if err := v.validate(v.tree.Root, 0); err != nil {
 		return err
 	}
-	if v.tree.Version == 3 {
+	if v.tree.Version >= 3 {
 		return v.saveLog(create, nil)
 	}
 	if v.tree.Version == 2 {
@@ -176,16 +179,4 @@ func (v *volume) save(create bool) error {
 	return atomicFile(v.path, create, func(f io.Writer) error {
 		return encrypt(f, v.to, b)
 	})
-}
-
-func readKey(path string) (*age.HybridIdentity, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	id, err := age.ParseHybridIdentity(strings.TrimSpace(string(b)))
-	if err != nil {
-		return nil, fmt.Errorf("expected a single hybrid age secret key in %q", path)
-	}
-	return id, nil
 }

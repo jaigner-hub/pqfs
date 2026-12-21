@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"time"
 
 	"syscall"
 
@@ -26,7 +27,7 @@ func (e *entry) mode() uint32 {
 
 func (n *node) Getattr(ctx context.Context, h fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	out.Mode = n.e.mode()
 	out.Size = uint64(n.e.size())
 	return 0
@@ -40,7 +41,7 @@ func (n *node) child(ctx context.Context, e *entry, out *fuse.EntryOut) *fs.Inod
 
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	e := n.e.Children[name]
 	if e == nil {
 		return nil, syscall.ENOENT
@@ -50,7 +51,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 
 func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	var list []fuse.DirEntry
 	for name, e := range n.e.Children {
 		list = append(list, fuse.DirEntry{Name: name, Mode: e.mode(), Ino: e.ino})
@@ -85,7 +86,10 @@ func (v *volume) commit(undo func()) syscall.Errno {
 
 func (n *node) add(ctx context.Context, name string, dir bool, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly {
+		return nil, syscall.EROFS
+	}
 	if !validName(name) {
 		return nil, syscall.EINVAL
 	}
@@ -124,7 +128,10 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 
 func (n *node) remove(name string, dir bool) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly {
+		return syscall.EROFS
+	}
 	e := n.e.Children[name]
 	if e == nil {
 		return syscall.ENOENT
@@ -149,7 +156,10 @@ func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno  { return n
 
 func (n *node) Rename(ctx context.Context, name string, parent fs.InodeEmbedder, dest string, flags uint32) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly {
+		return syscall.EROFS
+	}
 	if flags > 1 {
 		return syscall.ENOTSUP
 	}
@@ -199,14 +209,17 @@ func (n *node) Rename(ctx context.Context, name string, parent fs.InodeEmbedder,
 
 func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly && flags&(syscall.O_ACCMODE|syscall.O_TRUNC) != 0 {
+		return nil, 0, syscall.EROFS
+	}
 	n.e.opens++
 	return struct{}{}, fuse.FOPEN_DIRECT_IO, 0
 }
 
 func (n *node) Release(ctx context.Context, h fs.FileHandle) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	n.e.opens--
 	if n.e.opens == 0 {
 		n.e.unpin()
@@ -216,7 +229,7 @@ func (n *node) Release(ctx context.Context, h fs.FileHandle) syscall.Errno {
 
 func (n *node) Read(ctx context.Context, h fs.FileHandle, buf []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	if off < 0 {
 		return nil, syscall.EINVAL
 	}
@@ -240,7 +253,10 @@ func (n *node) replace(data []byte) syscall.Errno {
 
 func (n *node) Write(ctx context.Context, h fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly {
+		return 0, syscall.EROFS
+	}
 	if n.v.tree.Version >= 2 {
 		if off < 0 || off > maxFileSize-int64(len(data)) {
 			return 0, syscall.EFBIG
@@ -267,7 +283,10 @@ func (n *node) Write(ctx context.Context, h fs.FileHandle, data []byte, off int6
 
 func (n *node) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
+	if n.v.readOnly {
+		return syscall.EROFS
+	}
 	if size, ok := in.GetSize(); ok {
 		if n.e.Children != nil {
 			return syscall.EISDIR
@@ -296,9 +315,18 @@ func (n *node) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn,
 }
 func (n *node) Fsync(ctx context.Context, h fs.FileHandle, flags uint32) syscall.Errno {
 	n.v.Lock()
-	defer n.v.Unlock()
+	defer n.v.finishRequest()
 	if n.v.uncertain {
 		return syscall.EIO
 	}
 	return 0
+}
+
+// Called under the volume lock so long operations count as activity through
+// completion. The idle timer checks this timestamp only when it wakes.
+func (v *volume) finishRequest() {
+	if !v.lastActivity.IsZero() {
+		v.lastActivity = time.Now()
+	}
+	v.Unlock()
 }

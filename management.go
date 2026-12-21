@@ -173,7 +173,7 @@ func showInfo(w io.Writer, path string, id *age.HybridIdentity) error {
 	if v.tree.Version >= 2 {
 		fmt.Fprintf(&report, "Live chunks: %d\nEncrypted chunk bytes: %d\n", s.chunks, s.ciphertext)
 	}
-	if v.tree.Version == 3 {
+	if v.tree.Version >= 3 {
 		h, err := latest(f)
 		if err != nil {
 			return err
