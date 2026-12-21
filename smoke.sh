@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 tmp=$(mktemp -d)
-mnt=$tmp/mnt
+mnt="$tmp/test mnt"
 key=$tmp/test.key
 box=$tmp/test.pqfs
 mkdir "$mnt" "$tmp/second"
@@ -42,14 +42,18 @@ fi
 grep -q 'mount failed' "$tmp/error"
 # Use relative paths and access the mount immediately after the parent exits.
 binary=$PWD/pqfs
-(cd "$tmp" && timeout 10 "$binary" mount test.key test.pqfs mnt)
+(cd "$tmp" && timeout 10 "$binary" mount test.key test.pqfs "test mnt")
 mountpoint -q "$mnt"
+./pqfs status > "$tmp/mounts"
+grep -Fq "$mnt" "$tmp/mounts"
+grep -Fq "$box" "$tmp/mounts"
+if ./pqfs unmount "$tmp/second" 2>/dev/null; then exit 1; fi
 mkdir "$mnt/docs"
 printf 'private data' > "$mnt/docs/example"
 mv "$mnt/docs/example" "$mnt/note"
 rmdir "$mnt/docs"
 printf 'D' | dd of="$mnt/note" bs=1 seek=8 conv=notrunc status=none
-fusermount3 -u "$mnt"
+./pqfs unmount "$mnt"
 ./pqfs check "$key" "$box"
 if grep -aFq 'private Data' "$box"; then exit 1; fi
 start
@@ -75,11 +79,29 @@ status=0
 wait "$pid" 2>/dev/null || status=$?
 pid=
 [[ $status == 137 ]]
-fusermount3 -u "$mnt"
+./pqfs unmount "$mnt"
 ./pqfs check "$key" "$box"
 start
 [[ $(cat "$mnt/note") == pri ]]
 rm "$mnt/note"
 stop
 ./pqfs check "$key" "$box"
+./pqfs init-log "$key" "$tmp/log.pqfs"
+# Build reclaimable history with compaction disabled. A normal remount
+# must reclaim it on the next commit and preserve live data.
+./pqfs mount --no-auto-compact "$key" "$tmp/log.pqfs" "$mnt"
+truncate -s 64M "$mnt/padding"
+rm "$mnt/padding"
+./pqfs unmount "$mnt"
+[[ $(stat -c %s "$tmp/log.pqfs") -gt 67108864 ]]
+./pqfs mount "$key" "$tmp/log.pqfs" "$mnt"
+printf 'sample' > "$mnt/note"
+[[ $(stat -c %s "$tmp/log.pqfs") -lt 1048576 ]]
+[[ $(cat "$mnt/note") == sample ]]
+./pqfs info "$key" "$tmp/log.pqfs" > "$tmp/info"
+grep -qx 'Logical bytes: 6' "$tmp/info"
+grep -q 'Estimated reclaimable bytes:' "$tmp/info"
+./pqfs unmount "$mnt"
+./pqfs status > "$tmp/mounts"
+if grep -Fq "$mnt" "$tmp/mounts"; then exit 1; fi
 echo 'Live FUSE test passed'

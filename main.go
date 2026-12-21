@@ -23,23 +23,45 @@ func main() {
 	}
 }
 func run(a []string) error {
-	if len(a) == 4 && a[0] == "--mount-worker" {
+	if len(a) == 1 && a[0] == "status" {
+		return status(os.Stdout)
+	}
+	if len(a) == 2 && a[0] == "unmount" {
+		return unmount(a[1])
+	}
+	if len(a) >= 1 && a[0] == "--mount-worker" && (len(a) == 4 || len(a) == 5 && (a[1] == "--auto-compact" || a[1] == "--no-auto-compact")) {
 		return mountWorker(a[1:])
 	}
-	if len(a) >= 2 && a[0] == "mount" {
-		if a[1] == "--foreground" {
-			if len(a) != 5 {
-				return errors.New("usage: pqfs mount --foreground KEY CONTAINER MOUNTPOINT")
+	var compaction string
+	if len(a) > 0 && a[0] == "mount" {
+		foreground := false
+		args := a[1:]
+		for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			switch args[0] {
+			case "--foreground":
+				foreground = true
+			case "--auto-compact", "--no-auto-compact":
+				if compaction != "" && compaction != args[0] {
+					return errors.New("conflicting compaction options")
+				}
+				compaction = args[0]
+			default:
+				return fmt.Errorf("unknown mount option %q", args[0])
 			}
-			a = []string{"mount", a[2], a[3], a[4]}
-		} else if len(a) == 4 {
-			return backgroundMount(a[1:])
+			args = args[1:]
 		}
+		if len(args) != 3 {
+			return errors.New("usage: pqfs mount [--foreground] [--no-auto-compact] KEY CONTAINER MOUNTPOINT")
+		}
+		if !foreground {
+			return backgroundMount(args, compaction)
+		}
+		a = append([]string{"mount"}, args...)
 	}
-	return runWithStatus(a, nil)
+	return runWithStatus(a, nil, compaction)
 }
 
-func runWithStatus(a []string, status *os.File) error {
+func runWithStatus(a []string, status *os.File, compaction string) error {
 	if len(a) == 2 && a[0] == "keygen" {
 		id, err := age.GenerateHybridIdentity()
 		if err != nil {
@@ -47,8 +69,8 @@ func runWithStatus(a []string, status *os.File) error {
 		}
 		return atomicFile(a[1], true, func(w io.Writer) error { _, err := fmt.Fprintln(w, id.String()); return err })
 	}
-	if !(len(a) == 3 && (a[0] == "init" || a[0] == "init-log" || a[0] == "check") || len(a) == 4 && (a[0] == "mount" || a[0] == "compact" || a[0] == "migrate")) {
-		return errors.New("usage: pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs init-log KEY CONTAINER | pqfs compact KEY SOURCE DEST | pqfs check KEY CONTAINER | pqfs migrate KEY SOURCE DEST | pqfs mount [--foreground] KEY CONTAINER MOUNTPOINT")
+	if !(len(a) == 3 && (a[0] == "init" || a[0] == "init-log" || a[0] == "check" || a[0] == "info") || len(a) == 4 && (a[0] == "mount" || a[0] == "compact" || a[0] == "migrate")) {
+		return errors.New("usage: pqfs status | pqfs unmount MOUNTPOINT | pqfs info KEY CONTAINER | pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs init-log KEY CONTAINER | pqfs compact KEY SOURCE DEST | pqfs check KEY CONTAINER | pqfs migrate KEY SOURCE DEST | pqfs mount [--foreground] [--no-auto-compact] KEY CONTAINER MOUNTPOINT")
 	}
 	id, err := readKey(a[1])
 	if err != nil {
@@ -77,6 +99,9 @@ func runWithStatus(a []string, status *os.File) error {
 	}
 	if a[0] == "migrate" {
 		return migrate(path, a[3], id)
+	}
+	if a[0] == "info" {
+		return showInfo(os.Stdout, path, id)
 	}
 	if a[0] == "check" {
 		v, err := load(path, id)
@@ -119,6 +144,10 @@ func runWithStatus(a []string, status *os.File) error {
 	if err != nil {
 		return err
 	}
+	if compaction == "--auto-compact" && v.tree.Version != 3 {
+		return errors.New("--auto-compact requires a v3 container")
+	}
+	v.autoCompact = v.tree.Version == 3 && compaction != "--no-auto-compact"
 	if status != nil {
 		// All paths used after startup are absolute. Release the caller's cwd.
 		if err = os.Chdir("/"); err != nil {
@@ -127,7 +156,7 @@ func runWithStatus(a []string, status *os.File) error {
 	}
 	server, err := fs.Mount(mount, &node{v: v, e: v.tree.Root}, &fs.Options{
 		UID: uint32(os.Getuid()), GID: uint32(os.Getgid()),
-		MountOptions: fuse.MountOptions{Name: "pqfs", FsName: "pqfs", Options: []string{"default_permissions", "noexec", "nodev", "nosuid"}},
+		MountOptions: fuse.MountOptions{Name: "pqfs", FsName: fmt.Sprintf("pqfs:v%d:%d:%d", v.tree.Version, os.Getpid(), lock.Fd()), Options: []string{"default_permissions", "noexec", "nodev", "nosuid"}},
 	})
 	if err != nil {
 		return err

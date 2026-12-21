@@ -163,7 +163,17 @@ func (v *volume) saveLog(create bool, source *os.File) error {
 			return err
 		}
 	}
-	return v.appendLog(f, nil, end)
+	if err := v.appendLog(f, nil, end); err != nil {
+		return err
+	}
+	// The user mutation is already committed. Maintenance must never undo it.
+	if v.autoCompact {
+		if err := v.maybeCompact(f, 64<<20); err != nil {
+			v.autoCompact = false
+			log.Printf("warning: automatic compaction disabled until remount: %v", err)
+		}
+	}
+	return nil
 }
 
 type logFile interface {
@@ -297,4 +307,57 @@ func compact(path, dest string, id *age.HybridIdentity) error {
 	v.tree.Generation = 0
 	v.path = dest
 	return v.saveLog(true, f)
+}
+
+// Called under the volume mutex, with the mount's sidecar lock still held.
+func (v *volume) maybeCompact(source *os.File, minimum int64) error {
+	if v.tree.Index-logStart < minimum {
+		return nil
+	}
+	var s storageStats
+	s.count(v.tree.Root)
+	waste := s.obsolete(v.tree.Index)
+	if waste < minimum {
+		return nil
+	}
+	info, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	if waste*2 < info.Size() {
+		return nil
+	}
+
+	// Build the replacement using independent metadata. appendLog updates
+	// positions before the temporary file is synced, closed and renamed.
+	packed, err := loadLog(v.path, source, v.id)
+	if err != nil {
+		return err
+	}
+	if packed.tree.Generation != v.tree.Generation || packed.tree.Index != v.tree.Index {
+		return errFormat
+	}
+	err = atomicContainer(v.path, false, func(dst *os.File) error {
+		if _, err := dst.WriteString(logMagic); err != nil {
+			return err
+		}
+		return packed.appendLog(dst, source, logStart)
+	})
+	if err != nil {
+		return err
+	}
+
+	// Preserve entry identity, inode numbers and open handles. Detached files
+	// still read from their pinned descriptor on the previous inode.
+	installPositions(v.tree.Root, packed.tree.Root)
+	v.tree.Generation = packed.tree.Generation
+	v.tree.Index = packed.tree.Index
+	return nil
+}
+
+func installPositions(live, packed *entry) {
+	live.Blocks = packed.Blocks
+	for name, child := range live.Children {
+		installPositions(child, packed.Children[name])
+	}
 }

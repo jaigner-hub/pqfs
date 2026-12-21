@@ -37,12 +37,13 @@ type snapshot struct {
 
 type volume struct {
 	sync.Mutex
-	id        *age.HybridIdentity
-	path      string
-	to        *age.HybridRecipient
-	tree      snapshot
-	last      uint64
-	uncertain bool
+	id          *age.HybridIdentity
+	path        string
+	to          *age.HybridRecipient
+	tree        snapshot
+	last        uint64
+	uncertain   bool
+	autoCompact bool
 }
 
 func validName(name string) bool {
@@ -81,8 +82,12 @@ func load(path string, id *age.HybridIdentity) (*volume, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return loadFile(path, f, id)
+}
+
+func loadFile(path string, f *os.File, id *age.HybridIdentity) (*volume, error) {
 	var prefix [len(magic)]byte
-	if _, err = f.ReadAt(prefix[:], 0); err != nil {
+	if _, err := f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
 	if string(prefix[:]) == logMagic {

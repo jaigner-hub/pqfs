@@ -13,13 +13,17 @@ import (
 
 // Re-exec in a new session without inheriting the terminal or the caller's
 // output pipes. The worker alone opens the key, lock and FUSE connection.
-func backgroundMount(args []string) error {
+func backgroundMount(args []string, compaction string) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	cmd := exec.Command("/proc/self/exe", "--mount-worker", args[0], args[1], args[2])
+	worker := []string{"--mount-worker"}
+	if compaction != "" {
+		worker = append(worker, compaction)
+	}
+	cmd := exec.Command("/proc/self/exe", append(worker, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{w}
 	err = cmd.Start()
@@ -60,7 +64,12 @@ func mountWorker(args []string) error {
 		defer logger.Close()
 		log.SetOutput(logger)
 	}
-	err := runWithStatus(append([]string{"mount"}, args...), status)
+	var compaction string
+	if len(args) == 4 {
+		compaction = args[0]
+		args = args[1:]
+	}
+	err := runWithStatus(append([]string{"mount"}, args...), status, compaction)
 	if err != nil {
 		fmt.Fprintf(status, "mount failed: %v", err)
 	}

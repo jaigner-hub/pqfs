@@ -4,14 +4,16 @@ A small, experimental Linux filesystem in one encrypted file. Tested on Ubuntu u
 
 ## Try it
 
-Use a Linux filesystem such as your WSL home directory. You need Go 1.26.12 or newer, FUSE 3 (`sudo apt install fuse3` on Ubuntu), and access to `/dev/fuse`. A local Go toolchain is available in this workspace.
+Use a Linux filesystem such as your WSL home directory. You need Go 1.26.12 or newer, FUSE 3 (`sudo apt install fuse3` on Ubuntu), and access to `/dev/fuse`. The PATH line selects a local Go toolchain if you have one under `.tools/go`.
 
 ```bash
 export PATH="$PWD/.tools/go/bin:$PATH"
-go build .
+go build -o pqfs .
 go test ./...
 bash smoke.sh
 ```
+
+The example uses `init` for v2. For incremental writes and automatic compaction, use `init-log` instead. Choose one when creating the container. Both use the same mount and management commands.
 
 Create a key and container once. Keep the secret key separate from the container and back it up securely. The key is an unencrypted age hybrid identity. Losing it means losing access.
 
@@ -27,7 +29,9 @@ By default, `mount` waits for the container check and FUSE startup, then returns
 ```bash
 echo hello > ~/pqfs-mnt/greeting
 cat ~/pqfs-mnt/greeting
-fusermount3 -u ~/pqfs-mnt
+./pqfs status
+./pqfs info ~/.config/pqfs/demo.key ~/demo.pqfs
+./pqfs unmount ~/pqfs-mnt
 ./pqfs check ~/.config/pqfs/demo.key ~/demo.pqfs
 ```
 
@@ -35,14 +39,37 @@ Close open files and leave the mount directory before unmounting. Repeat just th
 
 For debugging or a service manager, run `./pqfs mount --foreground KEY CONTAINER MOUNTPOINT`. In foreground mode Ctrl+C requests unmount. Sending SIGTERM to either type of worker also requests unmount.
 
+## Command reference
+
+Run these commands with `./pqfs` from the build directory.
+
+| Command | Purpose |
+| --- | --- |
+| `keygen KEY` | Create a private identity file |
+| `init KEY CONTAINER` | Create a v2 container |
+| `init-log KEY CONTAINER` | Create a v3 container |
+| `mount [--foreground] [--no-auto-compact] KEY CONTAINER MOUNTPOINT` | Mount in an empty directory |
+| `status` | List visible pqfs mounts |
+| `info KEY CONTAINER` | Verify the snapshot and show space usage |
+| `check KEY CONTAINER` | Verify the snapshot and show the entry count |
+| `unmount MOUNTPOINT` | Detach the filesystem |
+| `migrate KEY SOURCE DEST` | Copy v1 into a new v2 container |
+| `compact KEY SOURCE DEST` | Copy live v2 or v3 data into a new v3 container |
+
+## Mount management and space usage
+
+- `pqfs status` lists pqfs mounts visible in the current Linux mount namespace. It reads procfs without a key. The mount source exposes the format, PID and lock descriptor number. The container path comes from the worker’s open lock descriptor. Missing details appear as `-` on older mounts or when procfs access is restricted.
+- `pqfs unmount MOUNTPOINT` checks for a pqfs mount before calling `fusermount3 -u`. It refuses unrelated or stacked mounts. Close open files first. You can also use it to detach a disconnected pqfs mount after a worker crash.
+- `pqfs info KEY CONTAINER` verifies the live snapshot and reports file and directory counts, logical file bytes and container length. V2 and v3 include live chunk counts and ciphertext bytes. V3 adds generation, index size, unpublished tail and estimated reclaimable bytes. The estimate counts superseded data, old indexes, alignment gaps and any unpublished tail. Actual savings depend on the new index size and filesystem allocation. For stable numbers, stop writes during inspection.
+
 ## Container versions and migration
 
-`init` creates v2 containers. `mount` and `check` detect v1, v2 and v3. Writes to existing v1 volumes keep their original format. Older pqfs binaries cannot open v2.
+`mount`, `info` and `check` detect v1, v2 and v3. Mounting preserves the existing format. Check the format with `info` before choosing a conversion command. A v2 container from the quick start can go straight to `compact`.
 
 To upgrade, unmount the source and choose a new destination. Migration uses the same key, reads the v1 snapshot into memory and leaves the original intact. It refuses to replace an existing destination.
 
 ```bash
-./pqfs migrate ~/.config/pqfs/demo.key ~/demo.pqfs ~/demo-v2.pqfs
+./pqfs migrate ~/.config/pqfs/demo.key ~/legacy-v1.pqfs ~/demo-v2.pqfs
 ./pqfs check ~/.config/pqfs/demo.key ~/demo-v2.pqfs
 ```
 
@@ -70,13 +97,23 @@ V3 retains the v2 chunk size, file limit and index limit. Each mutation appends 
 
 On open, pqfs selects the highest generation with a valid record checksum and verifies its index and all live chunks. A damaged slot can cause recovery of an older generation. Corrupt data referenced by the selected record fails verification. An unpublished tail is ignored and reclaimed on the next write. After a publication I/O error, writes and fsync return EIO until remount. Unmount, preserve a copy and check the volume before resuming.
 
-**Watch free space.** Every successful update grows the file, including deletions. Old ciphertext and indexes remain recoverable with the key. Commit counters, record locations and growth reveal activity. To reclaim space, compact to a new path and verify that copy before switching. Compaction does not securely erase history in the original or in backups. Unmount before copying a v3 container because its commit slots change in place.
+**Watch free space.** Each commit appends data, including deletions. Old ciphertext and indexes remain recoverable with the key. Commit counters, record locations and growth reveal activity. To reclaim space, compact to a new path and verify that copy before switching. Compaction does not securely erase history in the original or in backups. Unmount before copying a v3 container because its commit slots change in place.
+
+### Automatic compaction in v3
+
+V3 mounts compact automatically in both background and foreground mode. V1 and v2 are unchanged. To disable compaction for one mount, use the following command.
+
+```bash
+./pqfs mount --no-auto-compact ~/.config/pqfs/demo.key ~/demo-v3.pqfs ~/pqfs-mnt
+```
+
+The existing `--auto-compact` flag still works. With automatic compaction enabled, pqfs checks after each successful commit and compacts when at least 64 MiB and at least half of the container are reclaimable. It verifies the committed data, builds a private replacement in the same directory and atomically replaces the container. This pauses filesystem operations and requires room for the packed copy. Open unlinked files may keep the previous inode allocated until close. If compaction fails before replacement, the committed write remains intact and pqfs logs a warning and disables automatic compaction until remount.
 
 ## Reliability tests
 
 Run `go test -race ./...` to check concurrent writes and run the storage tests without FUSE. These tests reopen the container after a simulated disk-full error, an oversized snapshot, and a child process killed during a partial temporary-file write.
 
-After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE and GNU `timeout`. It checks background startup, wrong-key reporting and immediate access, verifies that a second mount is refused, kills the test daemon with SIGKILL after a successful truncate, then detaches the mount and verifies the file after remounting.
+After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE, GNU `timeout` and about 70 MiB of free temporary space for the compaction test. It checks startup, error reporting, mount management and lock enforcement. It kills the daemon after a successful truncate and verifies the file after remounting. It also creates reclaimable v3 data with compaction disabled, then confirms that a normal remount reclaims space on the next commit.
 
 These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
 
