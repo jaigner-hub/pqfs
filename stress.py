@@ -17,18 +17,19 @@ def run(*args):
 
 
 class Volume:
-    def __init__(self, root):
+    def __init__(self, root, incremental=False):
+        self.incremental = incremental
         self.root = root
         self.mnt = root / "mnt"
         self.mnt.mkdir()
         self.key = root / "test.key"
         self.box = root / "box.pqfs"
         run("./pqfs", "keygen", self.key)
-        run("./pqfs", "init", self.key, self.box)
+        run("./pqfs", "init-log" if incremental else "init", self.key, self.box)
 
     @contextmanager
     def mount(self, crash=False):
-        proc = subprocess.Popen(["./pqfs", "mount", self.key, self.box, self.mnt])
+        proc = subprocess.Popen(["./pqfs", "mount", "--foreground", self.key, self.box, self.mnt])
         try:
             deadline = time.monotonic() + 10
             while not self.mnt.is_mount():
@@ -139,15 +140,21 @@ def crashes(vol, rng, rounds, model):
         new = rng.randbytes(4096)
         stale = set(vol.root.glob(".pqfs-*"))
         with vol.mount(crash=True) as proc, interrupted_file(note) as f:
+            if vol.incremental:
+                # Reclaim any abandoned tail before measuring append growth.
+                if os.pwrite(f.fileno(), model[note], 0) != len(model[note]):
+                    raise RuntimeError("short baseline write")
+            previous = vol.box.stat().st_size
             with ThreadPoolExecutor(max_workers=1) as pool:
                 # One aligned request. Kill after ciphertext starts reaching disk.
                 write = pool.submit(os.pwrite, f.fileno(), new, 0)
                 deadline = time.monotonic() + 10
-                while not partial_snapshot(vol.root, stale):
+                while not (vol.box.stat().st_size > previous if vol.incremental else partial_snapshot(vol.root, stale)):
                     if write.done() or time.monotonic() > deadline:
                         proc.kill()
                         raise RuntimeError(f"missed active write in round {i + 1}")
-                    time.sleep(0.0005)
+                    if not vol.incremental:
+                        time.sleep(0.0005)
                 proc.kill()
                 try:
                     if write.result(timeout=5) != len(new):
@@ -165,11 +172,11 @@ def crashes(vol, rng, rounds, model):
             tmp.unlink()
 
 
-def disk_full(root):
+def disk_full(root, incremental):
     # Only mount inside the child namespace. Never fill a shared filesystem.
     run("mount", "-t", "tmpfs", "-o", "size=1M", "tmpfs", root)
     try:
-        vol = Volume(root)
+        vol = Volume(root, incremental)
         note = vol.mnt / "note"
         with vol.mount():
             note.write_bytes(b"original")
@@ -198,16 +205,17 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--crashes", type=int, default=10)
+    parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--disk-full", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         if args.disk_full:
-            disk_full(root)
+            disk_full(root, args.incremental)
         else:
             print(f"seed={args.seed} steps={args.steps} crashes={args.crashes}", flush=True)
             rng = random.Random(args.seed)
-            vol = Volume(root)
+            vol = Volume(root, args.incremental)
             model = randomized(vol, rng, args.steps)
             if args.crashes:
                 crashes(vol, rng, args.crashes, model)

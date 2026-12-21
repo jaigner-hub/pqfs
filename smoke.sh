@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 
 start() {
-    ./pqfs mount "$key" "$box" "$mnt" &
+    ./pqfs mount --foreground "$key" "$box" "$mnt" &
     pid=$!
     for i in {1..100}; do
         if mountpoint -q "$mnt"; then return; fi
@@ -31,13 +31,25 @@ stop() {
 
 ./pqfs keygen "$key"
 ./pqfs init "$key" "$box"
-start
+# Failed background startup must report the error to the invoking shell.
+./pqfs keygen "$tmp/wrong.key"
+if timeout 5 ./pqfs mount "$tmp/wrong.key" "$box" "$mnt" 2>"$tmp/error"; then
+    echo "Unexpected mount with wrong key" >&2
+    exit 1
+else
+    [[ $? == 1 ]]
+fi
+grep -q 'mount failed' "$tmp/error"
+# Use relative paths and access the mount immediately after the parent exits.
+binary=$PWD/pqfs
+(cd "$tmp" && timeout 10 "$binary" mount test.key test.pqfs mnt)
+mountpoint -q "$mnt"
 mkdir "$mnt/docs"
 printf 'private data' > "$mnt/docs/example"
 mv "$mnt/docs/example" "$mnt/note"
 rmdir "$mnt/docs"
 printf 'D' | dd of="$mnt/note" bs=1 seek=8 conv=notrunc status=none
-stop
+fusermount3 -u "$mnt"
 ./pqfs check "$key" "$box"
 if grep -aFq 'private Data' "$box"; then exit 1; fi
 start

@@ -60,7 +60,19 @@ func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 
 // The caller holds the volume lock through both mutation and publication.
 func (v *volume) commit(undo func()) syscall.Errno {
+	if v.uncertain {
+		undo()
+		return syscall.EIO
+	}
+	generation := v.tree.Generation
 	if err := v.save(false); err != nil {
+		if v.uncertain {
+			if generation == v.tree.Generation {
+				undo()
+			}
+			log.Printf("metadata publication uncertain, remount required: %v", err)
+			return syscall.EIO
+		}
 		undo()
 		if errors.Is(err, syscall.ENOSPC) {
 			return syscall.ENOSPC
@@ -208,7 +220,7 @@ func (n *node) Read(ctx context.Context, h fs.FileHandle, buf []byte, off int64)
 	if off < 0 {
 		return nil, syscall.EINVAL
 	}
-	if n.v.tree.Version == 2 {
+	if n.v.tree.Version >= 2 {
 		count, err := n.readChunks(buf, off)
 		if err != nil {
 			return nil, syscall.EIO
@@ -229,7 +241,7 @@ func (n *node) replace(data []byte) syscall.Errno {
 func (n *node) Write(ctx context.Context, h fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
 	n.v.Lock()
 	defer n.v.Unlock()
-	if n.v.tree.Version == 2 {
+	if n.v.tree.Version >= 2 {
 		if off < 0 || off > maxFileSize-int64(len(data)) {
 			return 0, syscall.EFBIG
 		}
@@ -260,7 +272,7 @@ func (n *node) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn,
 		if n.e.Children != nil {
 			return syscall.EISDIR
 		}
-		if n.v.tree.Version == 2 {
+		if n.v.tree.Version >= 2 {
 			if size > maxFileSize {
 				return syscall.EFBIG
 			}
@@ -282,4 +294,11 @@ func (n *node) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn,
 	out.Size = uint64(n.e.size())
 	return 0
 }
-func (n *node) Fsync(ctx context.Context, h fs.FileHandle, flags uint32) syscall.Errno { return 0 }
+func (n *node) Fsync(ctx context.Context, h fs.FileHandle, flags uint32) syscall.Errno {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if n.v.uncertain {
+		return syscall.EIO
+	}
+	return 0
+}

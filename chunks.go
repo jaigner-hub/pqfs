@@ -28,10 +28,11 @@ const (
 var errFormat = errors.New("invalid pqfs chunk or index")
 
 type block struct {
-	Length int    `json:"n"`
-	Digest []byte `json:"sha256"`
-	offset int64
-	dirty  []byte
+	Length   int    `json:"n"`
+	Digest   []byte `json:"sha256"`
+	Position int64  `json:"position,omitempty"`
+	offset   int64
+	dirty    []byte
 }
 
 func (e *entry) size() int64          { return e.Size + int64(len(e.Data)) }
@@ -218,27 +219,10 @@ func (v *volume) saveV2(create bool) error {
 						return err
 					}
 				} else {
-					plain := b.dirty
-					if plain == nil {
-						if zero == nil {
-							zero = make([]byte, chunkSize)
-						}
-						plain = zero[:blockSize(e.Size, i)]
-					}
-					if len(plain) != blockSize(e.Size, i) {
-						return errFormat
-					}
-					encoded.Reset()
-					if err := encrypt(&encoded, v.to, plain); err != nil {
+					if err := v.encodeBlock(b, blockSize(e.Size, i), &encoded, &zero); err != nil {
 						return err
 					}
 					data = encoded.Bytes()
-					sum := sha256.Sum256(data)
-					b.Length = len(data)
-					b.Digest = sum[:]
-					if !b.valid() {
-						return errFormat
-					}
 				}
 				if _, err := w.Write(data); err != nil {
 					return err
@@ -276,7 +260,7 @@ func (v *volume) saveV2(create bool) error {
 // Open files can outlive unlink or replacement. Pin the old encrypted inode
 // while handles exist, since the next packed container omits their data.
 func (n *node) detach(e *entry) error {
-	if e == nil || e.opens == 0 || n.v.tree.Version != 2 {
+	if e == nil || e.opens == 0 || n.v.tree.Version == 1 {
 		return nil
 	}
 	f, err := os.Open(n.v.path)
@@ -379,4 +363,29 @@ func migrate(path, dest string, id *age.HybridIdentity) error {
 		return err
 	}
 	return v.save(true)
+}
+
+func (v *volume) encodeBlock(b *block, size int, encoded *bytes.Buffer, zero *[]byte) error {
+	plain := b.dirty
+	if plain == nil {
+		if *zero == nil {
+			*zero = make([]byte, chunkSize)
+		}
+		plain = (*zero)[:size]
+	}
+	if len(plain) != size {
+		return errFormat
+	}
+	encoded.Reset()
+	if err := encrypt(encoded, v.to, plain); err != nil {
+		return err
+	}
+	data := encoded.Bytes()
+	sum := sha256.Sum256(data)
+	b.Length = len(data)
+	b.Digest = sum[:]
+	if !b.valid() {
+		return errFormat
+	}
+	return nil
 }

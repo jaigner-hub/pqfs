@@ -23,6 +23,23 @@ func main() {
 	}
 }
 func run(a []string) error {
+	if len(a) == 4 && a[0] == "--mount-worker" {
+		return mountWorker(a[1:])
+	}
+	if len(a) >= 2 && a[0] == "mount" {
+		if a[1] == "--foreground" {
+			if len(a) != 5 {
+				return errors.New("usage: pqfs mount --foreground KEY CONTAINER MOUNTPOINT")
+			}
+			a = []string{"mount", a[2], a[3], a[4]}
+		} else if len(a) == 4 {
+			return backgroundMount(a[1:])
+		}
+	}
+	return runWithStatus(a, nil)
+}
+
+func runWithStatus(a []string, status *os.File) error {
 	if len(a) == 2 && a[0] == "keygen" {
 		id, err := age.GenerateHybridIdentity()
 		if err != nil {
@@ -30,8 +47,8 @@ func run(a []string) error {
 		}
 		return atomicFile(a[1], true, func(w io.Writer) error { _, err := fmt.Fprintln(w, id.String()); return err })
 	}
-	if !(len(a) == 3 && (a[0] == "init" || a[0] == "check") || len(a) == 4 && (a[0] == "mount" || a[0] == "migrate")) {
-		return errors.New("usage: pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs check KEY CONTAINER | pqfs migrate KEY SOURCE DEST | pqfs mount KEY CONTAINER MOUNTPOINT")
+	if !(len(a) == 3 && (a[0] == "init" || a[0] == "init-log" || a[0] == "check") || len(a) == 4 && (a[0] == "mount" || a[0] == "compact" || a[0] == "migrate")) {
+		return errors.New("usage: pqfs keygen KEY | pqfs init KEY CONTAINER | pqfs init-log KEY CONTAINER | pqfs compact KEY SOURCE DEST | pqfs check KEY CONTAINER | pqfs migrate KEY SOURCE DEST | pqfs mount [--foreground] KEY CONTAINER MOUNTPOINT")
 	}
 	id, err := readKey(a[1])
 	if err != nil {
@@ -41,8 +58,11 @@ func run(a []string) error {
 	if err != nil {
 		return err
 	}
-	if a[0] == "init" {
+	if a[0] == "init" || a[0] == "init-log" {
 		v := volume{path: path, to: id.Recipient(), tree: snapshot{Version: 2, Root: &entry{Children: make(map[string]*entry)}}}
+		if a[0] == "init-log" {
+			v.tree.Version = 3
+		}
 		return v.save(true)
 	}
 	info, err := os.Lstat(path)
@@ -51,6 +71,9 @@ func run(a []string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("container must be a regular file")
+	}
+	if a[0] == "compact" {
+		return compact(path, a[3], id)
 	}
 	if a[0] == "migrate" {
 		return migrate(path, a[3], id)
@@ -96,6 +119,12 @@ func run(a []string) error {
 	if err != nil {
 		return err
 	}
+	if status != nil {
+		// All paths used after startup are absolute. Release the caller's cwd.
+		if err = os.Chdir("/"); err != nil {
+			return err
+		}
+	}
 	server, err := fs.Mount(mount, &node{v: v, e: v.tree.Root}, &fs.Options{
 		UID: uint32(os.Getuid()), GID: uint32(os.Getgid()),
 		MountOptions: fuse.MountOptions{Name: "pqfs", FsName: "pqfs", Options: []string{"default_permissions", "noexec", "nodev", "nosuid"}},
@@ -108,6 +137,17 @@ func run(a []string) error {
 	defer signal.Stop(signals)
 	done := make(chan struct{})
 	go func() { server.Wait(); close(done) }()
+	// fs.Mount waits for the kernel mount handshake and starts serving.
+	if status != nil {
+		if _, err = status.WriteString("ready"); err != nil {
+			if unmountErr := server.Unmount(); unmountErr != nil {
+				log.Print(unmountErr)
+			} else {
+				return err
+			}
+		}
+		status.Close()
+	}
 	log.Printf("mounted %s", mount)
 	for {
 		select {

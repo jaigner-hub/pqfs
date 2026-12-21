@@ -22,7 +22,7 @@ mkdir -m 700 -p ~/.config/pqfs ~/pqfs-mnt
 ./pqfs mount ~/.config/pqfs/demo.key ~/demo.pqfs ~/pqfs-mnt
 ```
 
-The mount runs in the foreground. In a second terminal in this project directory, try the following.
+By default, `mount` waits for the container check and FUSE startup, then returns to your shell. A detached pqfs process serves the filesystem and holds the container lock until unmount. Startup errors go to your terminal. You can use the mount immediately in the same terminal.
 
 ```bash
 echo hello > ~/pqfs-mnt/greeting
@@ -31,11 +31,13 @@ fusermount3 -u ~/pqfs-mnt
 ./pqfs check ~/.config/pqfs/demo.key ~/demo.pqfs
 ```
 
-Repeat just the mount command to reopen. Ctrl+C also requests unmount. Close open files and leave the mount directory first.
+Close open files and leave the mount directory before unmounting. Repeat just the mount command to reopen. Background mounting requires Linux procfs at `/proc`. The worker sends runtime logs to local syslog when available. If there is no syslog service, use foreground mode to see runtime warnings.
+
+For debugging or a service manager, run `./pqfs mount --foreground KEY CONTAINER MOUNTPOINT`. In foreground mode Ctrl+C requests unmount. Sending SIGTERM to either type of worker also requests unmount.
 
 ## Container versions and migration
 
-`init` creates v2 containers. `mount` and `check` detect both versions. Writes to existing v1 volumes keep their original format. Older pqfs binaries cannot open v2.
+`init` creates v2 containers. `mount` and `check` detect v1, v2 and v3. Writes to existing v1 volumes keep their original format. Older pqfs binaries cannot open v2.
 
 To upgrade, unmount the source and choose a new destination. Migration uses the same key, reads the v1 snapshot into memory and leaves the original intact. It refuses to replace an existing destination.
 
@@ -54,11 +56,27 @@ The mounted filesystem retains the index in memory. Reads decrypt the requested 
 
 V2 limits files to 4 GiB each and the serialized JSON index to 32 MiB. V1 keeps file contents in memory and rewrites a single age-encrypted JSON snapshot. Its 32 MiB serialized limit includes base64 and metadata, leaving under 24 MiB for raw data.
 
+### Experimental v3 incremental storage
+
+Use disposable data. Create a new log container or copy an unmounted v2 or v3 volume into a new v3 file. The compact command verifies the source and copies only live ciphertext into an exclusive destination. It leaves the source intact. For v1, first migrate to v2. Older binaries cannot read v3.
+
+```bash
+./pqfs init-log ~/.config/pqfs/demo.key ~/new-log.pqfs
+./pqfs compact ~/.config/pqfs/demo.key ~/demo-v2.pqfs ~/demo-v3.pqfs
+./pqfs check ~/.config/pqfs/demo.key ~/demo-v3.pqfs
+```
+
+V3 retains the v2 chunk size, file limit and index limit. Each mutation appends changed chunks and a complete encrypted index containing chunk positions and a generation number. After syncing these bytes, pqfs writes and syncs a commit record in the alternate 4 KiB slot. A record contains the generation, index position and length plus a SHA-256 checksum for detecting torn writes. The encrypted index authenticates the generation and position. The checksum provides no protection against malicious replacement.
+
+On open, pqfs selects the highest generation with a valid record checksum and verifies its index and all live chunks. A damaged slot can cause recovery of an older generation. Corrupt data referenced by the selected record fails verification. An unpublished tail is ignored and reclaimed on the next write. After a publication I/O error, writes and fsync return EIO until remount. Unmount, preserve a copy and check the volume before resuming.
+
+**Watch free space.** Every successful update grows the file, including deletions. Old ciphertext and indexes remain recoverable with the key. Commit counters, record locations and growth reveal activity. To reclaim space, compact to a new path and verify that copy before switching. Compaction does not securely erase history in the original or in backups. Unmount before copying a v3 container because its commit slots change in place.
+
 ## Reliability tests
 
 Run `go test -race ./...` to check concurrent writes and run the storage tests without FUSE. These tests reopen the container after a simulated disk-full error, an oversized snapshot, and a child process killed during a partial temporary-file write.
 
-After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE and GNU `timeout`. It checks that a second mount is refused, kills the test daemon with SIGKILL after a successful truncate, then detaches the mount and verifies the file after remounting.
+After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE and GNU `timeout`. It checks background startup, wrong-key reporting and immediate access, verifies that a second mount is refused, kills the test daemon with SIGKILL after a successful truncate, then detaches the mount and verifies the file after remounting.
 
 These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
 
@@ -69,20 +87,22 @@ Build `./pqfs` first. The live tests use Python 3.9+ and disposable data. The di
 ```bash
 python3 stress.py --seed 42 --steps 1000 --crashes 10
 unshare -Urnm python3 stress.py --disk-full
-go test -run '^$' -bench 'Benchmark(Chunk)?Overwrite' -benchmem -count=3
+python3 stress.py --incremental --steps 1000 --crashes 10
+unshare -Urnm python3 stress.py --incremental --disk-full
+go test -run '^$' -bench 'Benchmark(Chunk|Log)?Overwrite' -benchmem -count=3
 ```
 
-The seeded workload creates, overwrites, renames, truncates and deletes files across two directories. It compares names and contents with an in-memory model every 100 operations and after remount. Each crash round targets a single 4 KiB write by watching for a partially written encrypted temporary file. After remount, an unacknowledged request may have left either the complete old or complete new record. An acknowledged write must persist. A missed interruption window fails the test.
+The seeded workload creates, overwrites, renames, truncates and deletes files across two directories. It compares names and contents with an in-memory model every 100 operations and after remount. Each crash round targets a single 4 KiB write by watching for a partially written encrypted temporary file in v2 or container growth in v3. After remount, an unacknowledged request may have left either the complete old or complete new record. An acknowledged write must persist. A missed interruption window fails the test.
 
 The disk-full test uses a private 1 MiB tmpfs. It checks for ENOSPC, rollback, temporary file cleanup, recovery after remount and a subsequent successful write.
 
-The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file data and include a 64 MiB case for v2. They include encryption and sync, bypass FUSE, and use the Go temporary directory. Set `TMPDIR` to benchmark a specific filesystem. The B/op column measures total allocations per update, not peak memory.
+The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file data and include a 64 MiB case for v2 and v3. They include encryption and sync, bypass FUSE, and use the Go temporary directory. Set `TMPDIR` to benchmark a specific filesystem. The B/op column measures total allocations per update, not peak memory.
 
 ## Design and limits
 
 - [age hybrid identities](https://pkg.go.dev/filippo.io/age#HybridIdentity) use ML-KEM-768 and X25519 together to protect the file key. The Go library handles authenticated payload encryption. No standalone age executable is needed.
-- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree. Each mutation writes a private temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
+- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree. In v1 and v2 each mutation writes a private temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
 - Only regular files and directories are supported. Names must be UTF-8 and nesting is limited to 128 levels. Permissions are fixed at 0600 and 0700. Timestamps, ownership changes, links, and extended attributes are not persisted.
 - Use one local path in a trusted directory. Keep the adjacent .lock file in place. Avoid hard links, concurrent external modifications, and cloud sync during use. The lock coordinates pqfs mounts by path.
-- File names and contents are encrypted at rest. Container size and update timing remain visible. V2 also exposes format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
+- File names and contents are encrypted at rest. Container size and update timing remain visible. V2 and v3 also expose format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
 - age does not authenticate the sender or prevent rollback. Anyone with the recipient public key can construct a replacement. The check command verifies decryption and format, not provenance or freshness. This prototype has not undergone a security audit.

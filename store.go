@@ -29,17 +29,20 @@ type entry struct {
 }
 
 type snapshot struct {
-	Version int    `json:"version"`
-	Root    *entry `json:"root"`
+	Generation uint64 `json:"generation,omitempty"`
+	Index      int64  `json:"index,omitempty"`
+	Version    int    `json:"version"`
+	Root       *entry `json:"root"`
 }
 
 type volume struct {
 	sync.Mutex
-	id   *age.HybridIdentity
-	path string
-	to   *age.HybridRecipient
-	tree snapshot
-	last uint64
+	id        *age.HybridIdentity
+	path      string
+	to        *age.HybridRecipient
+	tree      snapshot
+	last      uint64
+	uncertain bool
 }
 
 func validName(name string) bool {
@@ -54,7 +57,7 @@ func (v *volume) validate(e *entry, depth int) error {
 		if e.Size != 0 || len(e.Blocks) > 0 {
 			return errFormat
 		}
-	} else if v.tree.Version != 2 || len(e.Data) > 0 || e.Size < 0 || e.Size > maxFileSize || (e.Children != nil && e.Size != 0) || len(e.Blocks) != blockCount(e.Size) {
+	} else if (v.tree.Version != 2 && v.tree.Version != 3) || len(e.Data) > 0 || e.Size < 0 || e.Size > maxFileSize || (e.Children != nil && e.Size != 0) || len(e.Blocks) != blockCount(e.Size) {
 		return errFormat
 	}
 	if e.ino == 0 {
@@ -82,6 +85,9 @@ func load(path string, id *age.HybridIdentity) (*volume, error) {
 	if _, err = f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
+	if string(prefix[:]) == logMagic {
+		return loadLog(path, f, id)
+	}
 	if string(prefix[:]) == magic {
 		return loadV2(path, f, id)
 	}
@@ -105,6 +111,10 @@ func load(path string, id *age.HybridIdentity) (*volume, error) {
 // Write in the same directory so publishing the new ciphertext is atomic.
 // Before publication any failure leaves the previous snapshot intact.
 func atomicFile(path string, create bool, write func(io.Writer) error) error {
+	return atomicContainer(path, create, func(f *os.File) error { return write(f) })
+}
+
+func atomicContainer(path string, create bool, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".pqfs-*")
 	if err != nil {
@@ -144,6 +154,9 @@ func atomicFile(path string, create bool, write func(io.Writer) error) error {
 func (v *volume) save(create bool) error {
 	if err := v.validate(v.tree.Root, 0); err != nil {
 		return err
+	}
+	if v.tree.Version == 3 {
+		return v.saveLog(create, nil)
 	}
 	if v.tree.Version == 2 {
 		return v.saveV2(create)
