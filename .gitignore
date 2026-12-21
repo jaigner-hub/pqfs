@@ -1,0 +1,5 @@
+/.tools/
+/pqfs
+*.key
+*.pqfs
+*.pqfs.lock

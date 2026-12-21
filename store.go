@@ -1,0 +1,167 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
+
+	"filippo.io/age"
+)
+
+const maxSnapshot = 32 << 20
+
+type entry struct {
+	Data     []byte            `json:"data,omitempty"`
+	Children map[string]*entry `json:"children"` // null identifies a regular file
+	ino      uint64
+}
+
+type snapshot struct {
+	Version int    `json:"version"`
+	Root    *entry `json:"root"`
+}
+
+type volume struct {
+	sync.Mutex
+	path string
+	to   *age.HybridRecipient
+	tree snapshot
+	last uint64
+}
+
+func validName(name string) bool {
+	return name != "" && name != "." && name != ".." && len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsAny(name, "/\x00")
+}
+
+func (v *volume) validate(e *entry, depth int) error {
+	if e == nil || depth > 128 || (e.Children != nil && len(e.Data) > 0) {
+		return errors.New("invalid directory tree")
+	}
+	if e.ino == 0 {
+		v.last++
+		e.ino = v.last
+	}
+	for name, child := range e.Children {
+		if !validName(name) {
+			return errors.New("invalid filename")
+		}
+		if err := v.validate(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func load(path string, id *age.HybridIdentity) (*volume, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r, err := age.Decrypt(f, id)
+	if err != nil {
+		return nil, err
+	}
+	// Consume the authenticated stream through EOF before using any plaintext.
+	b, err := io.ReadAll(io.LimitReader(r, maxSnapshot+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxSnapshot {
+		return nil, syscall.EFBIG
+	}
+	v := &volume{path: path, to: id.Recipient()}
+	if err = json.Unmarshal(b, &v.tree); err != nil {
+		return nil, err
+	}
+	if v.tree.Version != 1 || v.tree.Root == nil || v.tree.Root.Children == nil {
+		return nil, errors.New("invalid pqfs v1 snapshot")
+	}
+	if err = v.validate(v.tree.Root, 0); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// Write in the same directory so publishing the new ciphertext is atomic.
+// Before publication any failure leaves the previous snapshot intact.
+func atomicFile(path string, create bool, write func(io.Writer) error) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".pqfs-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if create {
+		err = os.Link(f.Name(), path)
+	} else {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		return err
+	}
+	// Publication has committed. Rolling back memory now would diverge from disk.
+	d, err := os.Open(dir)
+	if err == nil {
+		err = d.Sync()
+		d.Close()
+	}
+	if err != nil {
+		log.Printf("warning: directory sync failed, crash durability uncertain: %v", err)
+	}
+	return nil
+}
+
+func (v *volume) save(create bool) error {
+	if err := v.validate(v.tree.Root, 0); err != nil {
+		return err
+	}
+	b, err := json.Marshal(v.tree)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxSnapshot {
+		return syscall.ENOSPC
+	}
+	return atomicFile(v.path, create, func(f io.Writer) error {
+		w, err := age.Encrypt(f, v.to)
+		if err != nil {
+			return err
+		}
+		if _, err = io.Copy(w, bytes.NewReader(b)); err != nil {
+			return err
+		}
+		return w.Close()
+	})
+}
+
+func readKey(path string) (*age.HybridIdentity, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	id, err := age.ParseHybridIdentity(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("expected a single hybrid age secret key in %q", path)
+	}
+	return id, nil
+}

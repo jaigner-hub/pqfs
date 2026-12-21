@@ -1,0 +1,231 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+
+	"syscall"
+
+	"github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v2/fuse"
+)
+
+type node struct {
+	fs.Inode
+	v *volume
+	e *entry
+}
+
+func (e *entry) mode() uint32 {
+	if e.Children != nil {
+		return syscall.S_IFDIR | 0700
+	}
+	return syscall.S_IFREG | 0600
+}
+
+func (n *node) Getattr(ctx context.Context, h fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	n.v.Lock()
+	defer n.v.Unlock()
+	out.Mode = n.e.mode()
+	out.Size = uint64(len(n.e.Data))
+	return 0
+}
+
+func (n *node) child(ctx context.Context, e *entry, out *fuse.EntryOut) *fs.Inode {
+	out.Mode = e.mode()
+	out.Size = uint64(len(e.Data))
+	return n.NewInode(ctx, &node{v: n.v, e: e}, fs.StableAttr{Mode: e.mode() & syscall.S_IFMT, Ino: e.ino})
+}
+
+func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	n.v.Lock()
+	defer n.v.Unlock()
+	e := n.e.Children[name]
+	if e == nil {
+		return nil, syscall.ENOENT
+	}
+	return n.child(ctx, e, out), 0
+}
+
+func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
+	n.v.Lock()
+	defer n.v.Unlock()
+	var list []fuse.DirEntry
+	for name, e := range n.e.Children {
+		list = append(list, fuse.DirEntry{Name: name, Mode: e.mode(), Ino: e.ino})
+	}
+	return fs.NewListDirStream(list), 0
+}
+
+// The caller holds the volume lock through both mutation and publication.
+func (v *volume) commit(undo func()) syscall.Errno {
+	if err := v.save(false); err != nil {
+		undo()
+		if errors.Is(err, syscall.ENOSPC) {
+			return syscall.ENOSPC
+		}
+		log.Printf("save failed: %v", err)
+		return syscall.EIO
+	}
+	return 0
+}
+
+func (n *node) add(ctx context.Context, name string, dir bool, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if !validName(name) {
+		return nil, syscall.EINVAL
+	}
+	if n.e.Children == nil {
+		return nil, syscall.ENOTDIR
+	}
+	if n.e.Children[name] != nil {
+		return nil, syscall.EEXIST
+	}
+	n.v.last++
+	e := &entry{ino: n.v.last}
+	if dir {
+		e.Children = make(map[string]*entry)
+	}
+	n.e.Children[name] = e
+	if err := n.v.commit(func() { delete(n.e.Children, name) }); err != 0 {
+		return nil, err
+	}
+	return n.child(ctx, e, out), 0
+}
+
+func (n *node) Create(ctx context.Context, name string, flags, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	child, err := n.add(ctx, name, false, out)
+	return child, nil, fuse.FOPEN_DIRECT_IO, err
+}
+
+func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	return n.add(ctx, name, true, out)
+}
+
+func (n *node) remove(name string, dir bool) syscall.Errno {
+	n.v.Lock()
+	defer n.v.Unlock()
+	e := n.e.Children[name]
+	if e == nil {
+		return syscall.ENOENT
+	}
+	if dir && e.Children == nil {
+		return syscall.ENOTDIR
+	}
+	if !dir && e.Children != nil {
+		return syscall.EISDIR
+	}
+	if len(e.Children) > 0 {
+		return syscall.ENOTEMPTY
+	}
+	delete(n.e.Children, name)
+	return n.v.commit(func() { n.e.Children[name] = e })
+}
+func (n *node) Unlink(ctx context.Context, name string) syscall.Errno { return n.remove(name, false) }
+func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno  { return n.remove(name, true) }
+
+func (n *node) Rename(ctx context.Context, name string, parent fs.InodeEmbedder, dest string, flags uint32) syscall.Errno {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if flags > 1 {
+		return syscall.ENOTSUP
+	}
+	if !validName(dest) {
+		return syscall.EINVAL
+	}
+	p := parent.(*node)
+	src, old := n.e.Children[name], p.e.Children[dest]
+	if src == nil {
+		return syscall.ENOENT
+	}
+	if p.e.Children == nil {
+		return syscall.ENOTDIR
+	}
+	if old != nil {
+		if flags == 1 {
+			return syscall.EEXIST
+		}
+		if src == old {
+			return 0
+		}
+		if old.Children != nil && src.Children == nil {
+			return syscall.EISDIR
+		}
+		if old.Children == nil && src.Children != nil {
+			return syscall.ENOTDIR
+		}
+		if len(old.Children) > 0 {
+			return syscall.ENOTEMPTY
+		}
+	}
+	delete(n.e.Children, name)
+	p.e.Children[dest] = src
+	return n.v.commit(func() {
+		n.e.Children[name] = src
+		if old == nil {
+			delete(p.e.Children, dest)
+		} else {
+			p.e.Children[dest] = old
+		}
+	})
+}
+
+func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	return nil, fuse.FOPEN_DIRECT_IO, 0
+}
+
+func (n *node) Read(ctx context.Context, h fs.FileHandle, buf []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if off < 0 {
+		return nil, syscall.EINVAL
+	}
+	off = min(off, int64(len(n.e.Data)))
+	size := copy(buf, n.e.Data[off:])
+	return fuse.ReadResultData(buf[:size]), 0
+}
+
+func (n *node) replace(data []byte) syscall.Errno {
+	old := n.e.Data
+	n.e.Data = data
+	return n.v.commit(func() { n.e.Data = old })
+}
+
+func (n *node) Write(ctx context.Context, h fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if off < 0 || off > int64(maxSnapshot-len(data)) {
+		return 0, syscall.EFBIG
+	}
+	b := make([]byte, max(len(n.e.Data), int(off)+len(data)))
+	copy(b, n.e.Data)
+	copy(b[off:], data)
+	if err := n.replace(b); err != 0 {
+		return 0, err
+	}
+	return uint32(len(data)), 0
+}
+
+func (n *node) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	n.v.Lock()
+	defer n.v.Unlock()
+	if size, ok := in.GetSize(); ok {
+		if n.e.Children != nil {
+			return syscall.EISDIR
+		}
+		if size > maxSnapshot {
+			return syscall.EFBIG
+		}
+		b := make([]byte, size)
+		copy(b, n.e.Data)
+		if err := n.replace(b); err != 0 {
+			return err
+		}
+	}
+	out.Mode = n.e.mode()
+	out.Size = uint64(len(n.e.Data))
+	return 0
+}
+func (n *node) Fsync(ctx context.Context, h fs.FileHandle, flags uint32) syscall.Errno { return 0 }
