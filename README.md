@@ -1,4 +1,4 @@
-# pqfs - The Post Quantum File System
+# pqfs - The Post-Quantum File System
 
 A small, experimental Linux filesystem in one encrypted file. Tested on Ubuntu under WSL2. Use disposable data while the format and implementation are under development.
 
