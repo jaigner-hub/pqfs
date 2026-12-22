@@ -1,6 +1,6 @@
 # pqfs - The Post-Quantum File System
 
-An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports offline storage commands and experimental read-only drive mounts. Use disposable data while the format and implementation are under development.
+An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports offline storage commands and experimental writable and read-only drive mounts. Use disposable data while the format and implementation are under development.
 
 [License](#license) - GPL-3.0-only
 
@@ -10,14 +10,18 @@ Use a modern x64 Windows system, Go 1.26.12 or newer and a trusted local NTFS
 directory. Run these commands from PowerShell with fresh disposable filenames.
 
 ```powershell
-$env:CGO_ENABLED = "0"
-go build -o pqfs.exe .
+.\build.ps1
 .\pqfs.exe init .\demo.pqfs
 .\pqfs.exe check .\demo.pqfs
 .\pqfs.exe info .\demo.pqfs
 .\pqfs.exe passwd .\demo.pqfs
 .\pqfs.exe check .\demo.pqfs
 ```
+
+`build.ps1` builds the x64 executable with CGO disabled. It prefers
+`.tools\go\bin\go.exe` and falls back to Go on PATH. Run `.\build.ps1 -Test`
+to build and run the Go tests and vet. Close any running pqfs.exe before
+rebuilding.
 
 All storage commands work without WinFsp. The mount management commands
 in the table below describe Linux. Windows mount options are listed separately. Hidden prompts use
@@ -34,7 +38,7 @@ Power-loss durability of the rename is unverified. Avoid network shares,
 aliases, alternate data streams and synchronized directories. See
 [Windows roadmap](WINDOWS_ROADMAP.md) for limitations and future plans.
 
-### Experimental Windows read-only drive
+### Experimental Windows drives
 
 Build as above on x64. Install [WinFsp](https://winfsp.dev/rel/) 2.2
 (tested) or a later 2.x version for mounting. The mount command checks the
@@ -42,20 +46,28 @@ machine installation, runtime exports, version and driver before prompting.
 Offline commands leave the DLL unloaded.
 
 ```powershell
-.\pqfs.exe mount --read-only .\demo.pqfs P:
+.\pqfs.exe mount .\demo.pqfs P:
 ```
+
+Mounts are **writable by default**. To inspect a container without changing
+it, use `.\pqfs.exe mount --read-only .\demo.pqfs P:`. Writable drives support
+file creation, reads, writes, truncation, copying, renaming, replacement,
+deletion and directories. Each write callback commits separately. Allow
+space for rewriting v1/v2 files and compacting v3/v4. Add
+`--no-auto-compact` before the container to disable automatic compaction
+for one writable mount.
 
 Use `auto` instead of `P:` to select a free drive letter. For a separate
 key, insert the key path before the container. The command stays in the
 foreground. Wait for the drive to appear, close open files and press Ctrl+C
 in the mount console to detach. Keep the sidecar lock in place throughout.
 
-The adapter restricts access to the mounting user through a read-only
-file access list and rejects writes in the callbacks. Windows may report
+The adapter restricts access to the mounting user. Read-only mounts deny
+writes through both file permissions and callbacks. Windows may report
 the volume itself as writable. Use exact names. The adapter rejects
 case-conflicting names and unsupported Windows filenames. Python's
 `Path.iterdir()` can report file not found on an empty drive root.
-Writable mounts, background operation, idle timeout, `status` and
+Background operation, idle timeout, `status` and
 `unmount` are pending on Windows.
 
 [WinFsp](https://github.com/winfsp/winfsp) - Windows File System Proxy,

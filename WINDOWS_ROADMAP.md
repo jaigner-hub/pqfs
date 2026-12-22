@@ -48,7 +48,7 @@ Test sudden power loss, disk exhaustion on an isolated volume, removable
 media, older Windows versions and filesystem capabilities before expanding
 support. Do not relax ACLs, locking or atomicity for unsupported media.
 
-## Phase 2 - foreground read-only mounts
+## Phase 2 - foreground mounts
 
 The Windows amd64 build with CGO_ENABLED=0 now uses cgofuse v1.6.0 and
 the machine-registered WinFsp DLL. Only an explicit mount loads it.
@@ -62,11 +62,23 @@ shutdown. Live tests covered v2 multi-chunk reads, blocked writes and v4
 passphrase change refusal while mounted. An isolated process test checks
 that offline storage leaves the WinFsp DLL unloaded.
 
+Writable foreground mounts are now the default. Windows handles retain
+entry identity after rename or replacement. The volume mutex protects
+lookup, handle lifetime, mutation and rollback. The adapter translates Go
+errors to cgofuse errors and rejects flushes after uncertain publication.
+Writable v3/v4 mounts compact automatically unless `--no-auto-compact`
+is supplied. Build with `.\build.ps1` or run `.\build.ps1 -Test`.
+
+Live v4 testing covered Unicode directory creation, append, overwrite
+across a chunk boundary, truncate, flush, copy, replacement, move, removal,
+read-only remount and recovery after a forced exit following fsync. Linux
+verified and compacted the Windows-written container.
+
 Known limitations include exact-case lookup, Python directory enumeration
 errors at an empty root, and no volume-wide read-only flag in the WinFsp
 FUSE layer. Test Explorer, missing and incompatible installations on clean
-machines, and additional name and access-control cases. Next implement
-writable handle lifetimes and rollback, background management, status,
+machines, and additional name and access-control cases. Next test Windows sharing modes, disk exhaustion and randomized crash
+recovery. Implement background management, status,
 safe unmount and idle locking. Keep read-only behavior explicit.
 
 ### Architecture and remaining work

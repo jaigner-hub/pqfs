@@ -58,7 +58,7 @@ func TestDriveSelection(t *testing.T) {
 
 func TestWindowsView(t *testing.T) {
 	n, _ := chunkFile(t)
-	fs, err := newWindowsView(n.v)
+	fs, err := newWindowsView(n.v, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestWindowsView(t *testing.T) {
 	for _, name := range []string{"NOTE", "a:b", "CON", "invalid.", "a\\b"} {
 		root := n.v.tree.Root
 		root.Children[name] = &entry{}
-		if _, err = newWindowsView(n.v); err == nil {
+		if _, err = newWindowsView(n.v, true, false); err == nil {
 			t.Fatal("accepted incompatible name")
 		}
 		delete(root.Children, name)
@@ -99,7 +99,7 @@ func TestLiveWindowsView(t *testing.T) {
 		t.Fatal(errno)
 	}
 	n = reopen(t, n.v.path, id)
-	fs, err := newWindowsView(n.v)
+	fs, err := newWindowsView(n.v, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +154,97 @@ func TestLiveWindowsView(t *testing.T) {
 	}
 	if err = os.Mkdir(root+"new", 0700); err == nil {
 		t.Fatal("created directory")
+	}
+}
+
+func TestWindowsReplacementHandles(t *testing.T) {
+	n, id := chunkFile(t)
+	fs, err := newWindowsView(n.v, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Destroy()
+	rc, old := fs.Open("/note", fuse.O_RDWR)
+	if rc != 0 {
+		t.Fatal(rc)
+	}
+	rc, fresh := fs.Create("/new", fuse.O_RDWR, 0600)
+	if rc != 0 || fs.Write("/new", []byte("new"), 0, fresh) != 3 {
+		t.Fatal("create/write failed", rc)
+	}
+	if fs.Rename("/new", "/note") != 0 {
+		t.Fatal("rename failed")
+	}
+	if fs.Write("/note", []byte("X"), 0, old) != 1 {
+		t.Fatal("detached write")
+	}
+	buf := make([]byte, 8)
+	if fs.Read("/note", buf, 0, old) != 8 || string(buf) != "Xriginal" {
+		t.Fatal("lost old handle")
+	}
+	if fs.Write("/new", []byte("!"), 3, fresh) != 1 {
+		t.Fatal("renamed handle")
+	}
+	checkChunks(t, reopen(t, n.v.path, id), []byte("new!"))
+	if fs.Unlink("/note") != 0 || fs.Read("/note", buf, 0, fresh) != 4 || string(buf[:4]) != "new!" {
+		t.Fatal("unlinked handle")
+	}
+	fs.Release("/note", old)
+	fs.Release("/new", fresh)
+	if n.e.pinned != nil || len(fs.handles) != 0 || fs.Read("/note", buf, 0, fresh) != -fuse.EBADF {
+		t.Fatal("released handle")
+	}
+	v, err := load(n.v.path, id)
+	if err != nil || len(v.tree.Root.Children) != 0 {
+		t.Fatal("unlink was not persisted", err)
+	}
+}
+
+func TestWindowsMutationFailures(t *testing.T) {
+	n, id := logNode(t)
+	fs, err := newWindowsView(n.v, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Destroy()
+	if !fs.v.autoCompact {
+		t.Fatal("compaction disabled")
+	}
+	rc, h := fs.Open("/note", fuse.O_RDWR)
+	if rc != 0 {
+		t.Fatal(rc)
+	}
+	if fs.Mkdir("/NOTE", 0700) != -fuse.EEXIST || fs.Rename("/note", "/NUL") != -fuse.EINVAL {
+		t.Fatal("unsafe name")
+	}
+	if fs.Mkdir("/folder", 0700) != 0 || fs.Rename("/folder", "/folder/nested") != -fuse.EINVAL {
+		t.Fatal("directory cycle")
+	}
+	path := n.v.path
+	n.v.path = path + ".missing"
+	if fs.Write("/note", []byte("edit"), 0, h) != -fuse.EIO || fs.Rename("/note", "/folder/note") != -fuse.EIO || fs.Unlink("/note") != -fuse.EIO {
+		t.Fatal("ignored publication failure")
+	}
+	n.v.path = path
+	if fs.lookup("/note") != n.e || fs.lookup("/folder/note") != nil {
+		t.Fatal("namespace rollback failed")
+	}
+	checkChunks(t, n, []byte("original"))
+	checkChunks(t, openLogNode(t, path, id), []byte("original"))
+	n.v.uncertain = true
+	if fs.Fsync("/note", false, h) != -fuse.EIO || fs.Write("/note", []byte("edit"), 0, h) != -fuse.EIO || fs.Truncate("/note", 0, h) != -fuse.EIO {
+		t.Fatal("ignored uncertain commit")
+	}
+}
+
+func TestWindowsCompactionOptions(t *testing.T) {
+	for _, ro := range []bool{true, false} {
+		for _, off := range []bool{true, false} {
+			n, _ := logNode(t)
+			fs, err := newWindowsView(n.v, ro, off)
+			if err != nil || fs.v.autoCompact != (!ro && !off) {
+				t.Fatal("compaction configuration", ro, off, err)
+			}
+		}
 	}
 }

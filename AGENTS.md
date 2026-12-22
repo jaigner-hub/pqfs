@@ -1,6 +1,6 @@
 # Working on pqfs
 
-pqfs is an experimental filesystem with Linux FUSE and a native Windows CLI and read-only drive mounts backed by a single age-encrypted
+pqfs is an experimental filesystem with Linux FUSE and a native Windows CLI and drive mounts backed by a single age-encrypted
 container. Use disposable data for development. See [README.md](README.md) for
 the CLI, threat model, and current limits.
 
@@ -34,7 +34,7 @@ packaging binaries or bundling WinFsp.
   a mount. Keep the Linux go-fuse adapter in `fs.go`. Only Linux builds include
   `background.go`, `management.go`, `mount.go` and `fs.go`.
 - `mount_windows.go` and `fs_windows.go` implement experimental x64 pure-Go
-  foreground read-only mounts. Keep WinFsp loading behind explicit mount
+  foreground writable and read-only mounts. Keep WinFsp loading behind explicit mount
   requests. `mount_disabled_windows.go` keeps other builds storage-only.
 - `files_linux.go` and `files_windows.go` handle private creation, locking,
   replacement handles and publication. The corresponding `prompt_*.go`
@@ -46,6 +46,8 @@ packaging binaries or bundling WinFsp.
 
 ### Windows
 
+Run `.\build.ps1` for a pure-Go Windows x64 build, or `.\build.ps1 -Test`
+to include tests and vet. The equivalent manual commands follow.
 From PowerShell in the repository root, use the Go version in `go.mod` or newer.
 Use a trusted local NTFS directory and disposable data. WinFsp, a C compiler
 and administrator privileges are unnecessary for the storage CLI.
@@ -68,7 +70,9 @@ rely on Windows locks and WSL flock coordinating concurrent access.
 
 For live Windows tests, use the x64 pure-Go build, WinFsp 2.2 and a free
 drive letter. The Go test mounts a populated v2 volume. The console test
-mounts v4, checks the passwd lock and sends Ctrl+C in an isolated console.
+mounts disposable v4 data, checks locking, exercises writable operations,
+remounts read-only and kills its own worker after fsync to test recovery.
+Combine `--mount --wsl` to verify the Windows-written container on Linux.
 
 ```powershell
 $env:PQFS_TEST_WINFSP = "1"

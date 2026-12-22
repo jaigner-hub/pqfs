@@ -46,6 +46,10 @@ func (n *fileNode) replace(data []byte) syscall.Errno {
 func (n *fileNode) write(data []byte, off int64) (uint32, syscall.Errno) {
 	n.v.Lock()
 	defer n.v.finishRequest()
+	return n.writeLocked(data, off)
+}
+
+func (n *fileNode) writeLocked(data []byte, off int64) (uint32, syscall.Errno) {
 	if n.v.readOnly {
 		return 0, syscall.EROFS
 	}
@@ -110,9 +114,14 @@ func (n *fileNode) addLocked(name string, dir bool) (*entry, syscall.Errno) {
 	}
 	return e, 0
 }
+
 func (n *fileNode) remove(name string, dir bool) syscall.Errno {
 	n.v.Lock()
 	defer n.v.finishRequest()
+	return n.removeLocked(name, dir)
+}
+
+func (n *fileNode) removeLocked(name string, dir bool) syscall.Errno {
 	if n.v.readOnly {
 		return syscall.EROFS
 	}
@@ -152,6 +161,10 @@ func (e *entry) containsDir(target *entry) bool {
 func (n *fileNode) rename(name string, p *fileNode, dest string, noReplace bool) syscall.Errno {
 	n.v.Lock()
 	defer n.v.finishRequest()
+	return n.renameLocked(name, p, dest, noReplace)
+}
+
+func (n *fileNode) renameLocked(name string, p *fileNode, dest string, noReplace bool) syscall.Errno {
 	if n.v.readOnly {
 		return syscall.EROFS
 	}
@@ -207,6 +220,10 @@ func (n *fileNode) rename(name string, p *fileNode, dest string, noReplace bool)
 func (n *fileNode) read(buf []byte, off int64) (int, syscall.Errno) {
 	n.v.Lock()
 	defer n.v.finishRequest()
+	return n.readLocked(buf, off)
+}
+
+func (n *fileNode) readLocked(buf []byte, off int64) (int, syscall.Errno) {
 	if n.e.Children != nil {
 		return 0, syscall.EISDIR
 	}

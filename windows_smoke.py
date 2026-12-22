@@ -1,7 +1,9 @@
 """Test pqfs.exe in a private Windows console, optionally exchanging files with WSL."""
 
 import ctypes as c
+import os
 import secrets
+import shutil
 import signal
 import struct
 import subprocess as sp
@@ -12,7 +14,7 @@ from pathlib import Path
 
 if not __debug__:
     raise RuntimeError("run with Python assertions enabled")
-if sys.argv[1:] in ([], ["--wsl"], ["--mount"]):
+if sys.argv[1:] in ([], ["--wsl"], ["--mount"], ["--mount", "--wsl"]):
     si = sp.STARTUPINFO()
     si.dwFlags = sp.STARTF_USESHOWWINDOW
     si.wShowWindow = 0
@@ -103,13 +105,21 @@ def mount_test(box, password):
     drive = chr(65 + letter) + ":"
     root = Path(drive + "/")
 
-    def check_mount(proc):
+    def await_drive(proc):
         deadline = time.monotonic() + 15
         while not root.is_dir():
             if proc.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("drive did not appear")
             time.sleep(0.05)
         assert proc.poll() is None
+        fsname = c.create_unicode_buffer(64)
+        assert k.GetVolumeInformationW(
+            str(root), None, 0, None, None, None, fsname, len(fsname)
+        )
+        assert fsname.value.lower() == "fuse-pqfs"
+
+    def check_mount(proc):
+        await_drive(proc)
         result = sp.run([".\\pqfs.exe", "passwd", box], capture_output=True, timeout=5)
         assert result.returncode and b"cannot lock container" in result.stderr
         # Both processes use this test's isolated console. Ignore Ctrl+C
@@ -121,7 +131,80 @@ def mount_test(box, password):
     assert not root.exists()
     assert box.read_bytes() == before
     win(["check", box], password)
-    print("Windows v4 foreground mount passed")
+    original = secrets.token_bytes(300000)
+    modified = original[:262142] + b"boundary" + original[262150:270000]
+    saved = "saved-" + secrets.token_hex(6)
+
+    def writable(proc):
+        await_drive(proc)
+        folder = root / "test-\u00e9"
+        folder.mkdir()
+        folder = folder.rename(root / secrets.token_hex(8))
+        note = folder / "note"
+        note.write_bytes(original)
+        assert note.read_bytes() == original
+        with note.open("r+b") as f:
+            f.seek(262142)
+            f.write(b"boundary")
+            f.truncate(270000)
+            f.flush()
+            os.fsync(f.fileno())
+        assert note.read_bytes() == modified
+        copy = folder / "copy"
+        shutil.copyfile(note, copy)
+        assert copy.read_bytes() == modified
+        note.write_bytes(b"old")
+        copy.replace(note)
+        assert note.read_bytes() == modified
+        note.rename(root / saved)
+        folder.rmdir()
+        scratch = root / secrets.token_hex(8)
+        scratch.write_bytes(b"temporary")
+        with scratch.open("ab") as f:
+            f.write(b"!")
+        assert scratch.read_bytes() == b"temporary!"
+        scratch.unlink()
+        assert not scratch.exists()
+        assert k.GenerateConsoleCtrlEvent(0, 0)
+
+    win(["mount", box, drive], password, mounted=writable)
+    assert not root.exists()
+    win(["check", box], password)
+    snapshot = box.read_bytes()
+
+    def verify(proc):
+        await_drive(proc)
+        assert (root / saved).read_bytes() == modified
+        assert [item.name for item in root.iterdir()] == [saved]
+        assert k.GenerateConsoleCtrlEvent(0, 0)
+
+    win(["mount", "--read-only", box, drive], password, mounted=verify)
+    assert snapshot == box.read_bytes()
+
+    # A completed flush must survive abrupt termination of this worker.
+    def crash(proc):
+        await_drive(proc)
+        with (root / saved).open("r+b") as f:
+            f.seek(0)
+            f.write(b"done")
+            f.flush()
+            os.fsync(f.fileno())
+            proc.kill()
+
+    win(
+        ["mount", "--no-auto-compact", box, drive],
+        password,
+        mounted=crash,
+        success=False,
+    )
+    deadline = time.monotonic() + 10
+    while root.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError("drive still present after crash")
+        time.sleep(0.05)
+    modified = b"done" + modified[4:]
+    win(["mount", "--read-only", box, drive], password, mounted=verify)
+    print("Windows v4 foreground mount and crash recovery passed")
 
 
 def linux(args, *answers):
@@ -146,7 +229,7 @@ def linux(args, *answers):
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
     root = Path(d).relative_to(Path.cwd())
     v = root / "vol.pqfs"
-    a, b = ["Ã©" + secrets.token_hex(10) for i in range(2)]
+    a, b = ["\u00e9" + secrets.token_hex(10) for i in range(2)]
     win(["init", v], a, a)
     win(["info", v], a)
     win(["passwd", v], a, a, b, success=False)

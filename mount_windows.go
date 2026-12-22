@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const windowsMountUsage = "pqfs mount [--foreground] --read-only [KEY] CONTAINER DRIVE:|auto"
+const windowsMountUsage = "pqfs mount [--foreground] [--read-only] [--no-auto-compact] [KEY] CONTAINER DRIVE:|auto"
 const mountCommands = " | " + windowsMountUsage
 const winfspNotice = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos\nhttps://github.com/winfsp/winfsp"
 const winfspHelp = "install or repair WinFsp 2.2 for x64 from https://winfsp.dev/rel/"
@@ -30,8 +30,9 @@ func mountCommand(args []string) error {
 	flags := flag.NewFlagSet("mount", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	foreground := flags.Bool("foreground", true, "")
+	noCompact := flags.Bool("no-auto-compact", false, "")
 	ro := flags.Bool("read-only", false, "")
-	if flags.Parse(args[1:]) != nil || !*foreground || !*ro || (flags.NArg() != 2 && flags.NArg() != 3) {
+	if flags.Parse(args[1:]) != nil || !*foreground || (flags.NArg() != 2 && flags.NArg() != 3) {
 		return errors.New("usage: " + windowsMountUsage)
 	}
 	paths := flags.Args()
@@ -79,12 +80,16 @@ func mountCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	fs, err := newWindowsView(v)
+	fs, err := newWindowsView(v, *ro, *noCompact)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, winfspNotice)
-	fmt.Fprintf(os.Stderr, "Starting read-only mount on %s (Ctrl+C to detach)\n", drive)
+	mode := "writable"
+	if *ro {
+		mode = "read-only"
+	}
+	fmt.Fprintf(os.Stderr, "Starting %s mount on %s (Ctrl+C to detach)\n", mode, drive)
 	if !fuse.NewFileSystemHost(fs).Mount(drive, fs.options) {
 		return errors.New("WinFsp mount failed; check drive availability and driver installation")
 	}

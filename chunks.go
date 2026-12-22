@@ -263,7 +263,7 @@ func (n *fileNode) detach(e *entry) error {
 	if e == nil || e.opens == 0 || n.v.tree.Version == 1 {
 		return nil
 	}
-	f, err := os.Open(n.v.path)
+	f, err := openForReplacement(n.v.path, false)
 	if err == nil {
 		e.pinned = f
 	}
