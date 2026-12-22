@@ -35,7 +35,11 @@ func mountCommand(args []string) error {
 	case "--mount-worker":
 		return windowsWorker(args[1:])
 	}
-	opts, paths, err := parseMount(args[1:])
+	return mountWindows(args[1:], promptPassword)
+}
+
+func mountWindows(args []string, prompt promptFunc) error {
+	opts, paths, err := parseMount(args)
 	if err != nil {
 		return err
 	}
@@ -72,9 +76,9 @@ func mountCommand(args []string) error {
 	defer lock.Close()
 	var id *age.HybridIdentity
 	if len(paths) == 3 {
-		id, err = readKey(paths[0])
+		id, err = unlockKey(paths[0], prompt)
 	} else {
-		id, err = unlockContainer(path, promptPassword)
+		id, err = unlockContainer(path, prompt)
 	}
 	if err != nil {
 		return err
@@ -95,7 +99,7 @@ func mountCommand(args []string) error {
 		if err = lock.Close(); err != nil {
 			return err
 		}
-		return launchWindowsWorker(args[1:], path, drive, id)
+		return launchWindowsWorker(args, path, drive, id)
 	}
 	return serveWindows(path, drive, opts, id, lock, nil)
 }

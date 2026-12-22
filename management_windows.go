@@ -68,6 +68,18 @@ func singleDevice(buf []uint16) (string, error) {
 }
 
 func queryDrive(drive, command string) (driveStatus, error) {
+	return queryExpectedDrive(drive, command, "")
+}
+
+func unmountSelected(selected driveStatus) error {
+	if selected.Device == "" {
+		return errors.New("select a mounted drive")
+	}
+	_, err := queryExpectedDrive(selected.Drive, "unmount", selected.Device)
+	return err
+}
+
+func queryExpectedDrive(drive, command, expected string) (driveStatus, error) {
 	var result driveStatus
 	name, _, err := controlPipe(drive)
 	if err != nil {
@@ -76,6 +88,9 @@ func queryDrive(drive, command string) (driveStatus, error) {
 	device, err := driveDevice(drive)
 	if err != nil {
 		return result, err
+	}
+	if expected != "" && device != expected {
+		return result, errors.New("drive was replaced; refresh the list")
 	}
 	timeout := 500 * time.Millisecond
 	conn, err := winio.DialPipe(name, &timeout)
@@ -103,13 +118,12 @@ func queryDrive(drive, command string) (driveStatus, error) {
 	return result, nil
 }
 
-func windowsStatus(w io.Writer) error {
+func windowsDrives() ([]driveStatus, error) {
+	var drives []driveStatus
 	mask, err := windows.GetLogicalDrives()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(out, "DRIVE\tFORMAT\tMODE\tPID\tIDLE\tCONTAINER")
 	for i := 0; i < 26; i++ {
 		if mask&(1<<i) == 0 {
 			continue
@@ -118,6 +132,19 @@ func windowsStatus(w io.Writer) error {
 		if err != nil {
 			continue
 		}
+		drives = append(drives, s)
+	}
+	return drives, nil
+}
+
+func windowsStatus(w io.Writer) error {
+	drives, err := windowsDrives()
+	if err != nil {
+		return err
+	}
+	out := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(out, "DRIVE\tFORMAT\tMODE\tPID\tIDLE\tCONTAINER")
+	for _, s := range drives {
 		fmt.Fprintf(out, "%s\tv%d\t%s\t%d\t%s\t%s\n", s.Drive, s.Version, s.Mode, s.PID, s.Idle, s.Container)
 	}
 	return out.Flush()
@@ -173,6 +200,14 @@ func sendStatus(conn net.Conn, s driveStatus, err error) {
 }
 
 func (fs *windowsView) beginDetach(idle time.Duration) (time.Duration, error) {
+	var desktopPID uint32
+	if shell := windows.GetShellWindow(); shell != 0 {
+		windows.GetWindowThreadProcessId(shell, &desktopPID)
+	}
+	return fs.reserveDetach(idle, int(desktopPID))
+}
+
+func (fs *windowsView) reserveDetach(idle time.Duration, desktopPID int) (time.Duration, error) {
 	fs.v.Lock()
 	defer fs.v.Unlock()
 	if idle > 0 {
@@ -180,8 +215,18 @@ func (fs *windowsView) beginDetach(idle time.Duration) (time.Duration, error) {
 			return remaining, nil
 		}
 	}
-	if len(fs.handles) > 0 {
-		return max(idle, time.Second), errors.New("drive is busy; close open files and directories")
+	// Explorer can retain root directory watches for the lifetime of a
+	// drive. Only ignore the desktop shell's root handles. A real file,
+	// subdirectory, unknown process or other application still blocks detach.
+	for _, h := range fs.handles {
+		if desktopPID > 0 && h.pid == desktopPID && h.e == fs.v.tree.Root {
+			continue
+		}
+		hint := ""
+		if h.pid > 0 {
+			hint = fmt.Sprintf(" (opening PID %d)", h.pid)
+		}
+		return max(idle, time.Second), fmt.Errorf("drive is busy%s; close open files and directories", hint)
 	}
 	fs.stopping = true
 	return 0, nil

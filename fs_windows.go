@@ -18,6 +18,7 @@ import (
 type winHandle struct {
 	e     *entry
 	flags int
+	pid   int
 }
 
 type windowsView struct {
@@ -170,7 +171,12 @@ func (fs *windowsView) resolve(path string, fh uint64) *entry {
 
 func (fs *windowsView) register(e *entry, flags int) uint64 {
 	fs.next++
-	fs.handles[fs.next] = winHandle{e, flags}
+	// Only a running cgofuse callback has a valid request context.
+	pid := 0
+	if fs.initialized != nil {
+		_, _, pid = fuse.Getcontext()
+	}
+	fs.handles[fs.next] = winHandle{e, flags, pid}
 	e.opens++
 	return fs.next
 }

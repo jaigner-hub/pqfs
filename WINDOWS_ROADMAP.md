@@ -86,8 +86,7 @@ explicit unmount and idle reset and expiry.
 The user verified Explorer copy, deletion and persistence across remount.
 Known limitations include exact-case lookup, Python directory enumeration
 errors at an empty root, and no volume-wide read-only flag in the WinFsp
-FUSE layer. Next test Windows sharing modes, disk exhaustion, randomized
-crash recovery, clean machines without WinFsp, and multiple user sessions.
+FUSE layer. Next test disk exhaustion, clean machines without WinFsp, and multiple user sessions.
 
 ### Architecture and remaining work
 
@@ -111,6 +110,26 @@ crash recovery, clean machines without WinFsp, and multiple user sessions.
    reserved-name handling, open handles, read-only enforcement in both
    adapter and engine, readiness, recovery and safe unmount. Never silently
    rename entries to fit Windows rules. Preserve Linux behavior.
+
+## Phase 2D validation and Phase 3 manager preview
+
+Windows stress tests passed for v2, v3 and v4 with 900 randomized operations,
+concurrent writes, large extensions, sharing checks, nine worker interruptions,
+remount comparisons and Linux verification. Background cycles and idle
+handling with an open file passed. Desktop shell root handles are exempt
+from busy checks because Explorer watches persist. Other root opens by that
+shell process cannot be distinguished. Process termination does not simulate
+power loss. Isolated disk exhaustion tests remain outstanding.
+
+The optional x64 GUI uses native Win32 dialogs, a tray icon and a per-session
+user-restricted selection pipe. It reuses the CLI storage and worker routines.
+The v4 preview supports creation, verification, passphrase changes, drive
+selection, idle and read-only options, listing and unmounting. Exit leaves
+independent workers running. Private desktop tests covered prompts, cancellation,
+verification and live read-only mount and detach. Check Explorer tray behavior,
+second-instance activation and display scaling on interactive desktops.
+Explorer registration, coordinated shutdown, migration, compaction and
+separate-key management in the GUI remain pending.
 
 ## Native GUI and driverless browser
 

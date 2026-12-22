@@ -4,3 +4,5 @@
 *.pqfs
 *.pqfs.lock
 /pqfs.exe
+/pqfs-gui.exe
+/internal/guiassets/*.syso

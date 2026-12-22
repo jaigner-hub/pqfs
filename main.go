@@ -13,7 +13,7 @@ import (
 
 var usage = errors.New("usage: pqfs init [KEY] CONTAINER | pqfs init-log KEY CONTAINER | pqfs keygen [--passphrase] KEY | pqfs passwd KEY_OR_CONTAINER | pqfs check [KEY] CONTAINER | pqfs info [KEY] CONTAINER | pqfs compact [KEY] SOURCE DEST | pqfs migrate [--embed] KEY SOURCE DEST" + mountCommands)
 
-func main() {
+func cliMain() {
 	log.SetFlags(0)
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)

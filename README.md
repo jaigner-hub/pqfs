@@ -89,6 +89,31 @@ Copyright (C) Bill Zissimopoulos. The Windows mount adapter uses
 Local control pipes use [go-winio](https://github.com/microsoft/go-winio)
 under its [MIT license](LICENSE.go-winio).
 
+### Experimental Windows manager
+
+Build both x64 programs with CGO disabled and launch the manager from PowerShell.
+
+```powershell
+.\build.ps1 -Gui -Test
+.\pqfs-gui.exe
+```
+
+Use disposable v4 containers. Create or open a file, choose an automatic
+or manual drive letter, set read-only access or an idle timeout if desired,
+then mount. WinFsp is required for mounting. Verification and passphrase
+changes use native prompts and can run without WinFsp. Passing a drive-letter
+.pqfs path to the manager selects it for confirmation in the current session.
+No Explorer association is installed.
+
+**Exiting the manager leaves mounted drives unlocked.** Use Refresh and
+Unmount before exiting to lock them. When the tray is available, closing
+the window hides it. Click the tray icon to bring it back.
+
+Windows detach ignores root directory handles opened by the desktop shell
+because Explorer keeps watches there. This includes other root opens by that
+same process. Files, subdirectories and other processes' root handles still
+block detach.
+
 ## Try it on Linux
 
 Use a Linux filesystem such as your WSL home directory. You need Go 1.26.12 or newer, FUSE 3 (`sudo apt install fuse3` on Ubuntu), and access to `/dev/fuse`. The PATH line selects a local Go toolchain if you have one under `.tools/go`.

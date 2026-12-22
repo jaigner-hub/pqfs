@@ -289,3 +289,26 @@ func TestDriveMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopRootWatches(t *testing.T) {
+	n, _ := chunkFile(t)
+	fs, err := newWindowsView(n.v, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := n.v.tree.Root
+	for _, tc := range []struct {
+		entry *entry
+		pid   int
+		busy  bool
+	}{
+		{root, 42, false}, {root, 0, true}, {root, 41, true}, {n.e, 42, true}, {&entry{Children: map[string]*entry{}}, 42, true},
+	} {
+		fs.stopping = false
+		fs.handles[1] = winHandle{e: tc.entry, pid: tc.pid}
+		_, err = fs.reserveDetach(0, 42)
+		if (err != nil) != tc.busy || fs.stopping == tc.busy {
+			t.Fatal("unexpected detach decision", tc.pid, tc.busy)
+		}
+	}
+}

@@ -92,6 +92,26 @@ For race tests only, set `$env:CGO_ENABLED = "1"` in a separate shell with a
 supported C compiler and run `go test -race ./...`. Keep the regular build
 pure Go. Run Linux checks as well for shared changes.
 
+Run `.\build.ps1 -Gui -Test` for both Windows entry points. The GUI tag
+is `pqfsgui`. Keep generated resources out of git and keep native dialogs
+and tray code in the GUI adapter. Test with the manager closed and no
+existing pqfs mounts. The following PowerShell commands use a private
+desktop and disposable data. Omit PQFS_TEST_WINFSP to skip live GUI mounts.
+
+```powershell
+$env:CGO_ENABLED = '0'
+$env:PQFS_TEST_GUI = '1'
+$env:PQFS_TEST_WINFSP = '1'
+.\.tools\go\bin\go.exe test -tags pqfsgui -run TestNativePanel -count=1 -timeout 60s
+Remove-Item Env:PQFS_TEST_GUI, Env:PQFS_TEST_WINFSP
+python windows_smoke.py --stress --wsl
+```
+
+Stress tests require WinFsp and intentionally kill foreground test workers
+during writes. Omit --wsl to skip Linux verification. Check tray hide and
+restore manually on an Explorer desktop. Detach may ignore only desktop
+shell root handles, including watches. Keep unknown openers busy.
+
 ### Linux
 
 Run from the project root with the Go version specified in `go.mod` or newer.

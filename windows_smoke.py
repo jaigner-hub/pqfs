@@ -14,7 +14,14 @@ from pathlib import Path
 
 if not __debug__:
     raise RuntimeError("run with Python assertions enabled")
-if sys.argv[1:] in ([], ["--wsl"], ["--mount"], ["--mount", "--wsl"]):
+if sys.argv[1:] in (
+    [],
+    ["--wsl"],
+    ["--mount"],
+    ["--mount", "--wsl"],
+    ["--stress"],
+    ["--stress", "--wsl"],
+):
     si = sp.STARTUPINFO()
     si.dwFlags = sp.STARTF_USESHOWWINDOW
     si.wShowWindow = 0
@@ -103,7 +110,7 @@ def mount_test(box, password):
     before = box.read_bytes()
     mask = k.GetLogicalDrives()
     assert mask
-    letter = next(i for i in range(25, 2, -1) if not mask & (1 << i))
+    letter = next(i for i in range(4,26) if not mask & (1 << i))
     drive = chr(65 + letter) + ":"
     root = Path(drive + "/")
 
@@ -259,10 +266,22 @@ def background_test(box, password, saved, modified, drive):
         if listed():
             command("unmount", drive)
 
+    for _ in range(3):
+        win(["mount", "--read-only", box, drive], password)
+        try:
+            assert listed() and (root / saved).read_bytes() == modified
+        finally:
+            if listed():
+                command("unmount", drive)
+        assert not listed() and not root.exists()
+
     before = box.read_bytes()
     win(["mount", "--read-only", "--idle-timeout", "2s", box, drive], password)
     try:
         assert listed()
+        with (root / saved).open("rb") as held:
+            time.sleep(2.4)
+            assert listed() and held.read() == modified
         time.sleep(1.3)
         assert (root / saved).read_bytes() == modified
         time.sleep(1.1)
@@ -302,6 +321,12 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
     root = Path(d).relative_to(Path.cwd())
     v = root / "vol.pqfs"
     a, b = ["\u00e9" + secrets.token_hex(10) for i in range(2)]
+    if "--stress" in sys.argv:
+        sys.dont_write_bytecode = True
+        import windows_stress
+
+        windows_stress.run(win, root, a, linux if "--wsl" in sys.argv else None)
+        sys.exit(0)
     win(["init", v], a, a)
     win(["info", v], a)
     win(["passwd", v], a, a, b, success=False)
