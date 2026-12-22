@@ -20,11 +20,10 @@ directory. Run these commands from PowerShell with fresh disposable filenames.
 
 `build.ps1` builds the x64 executable with CGO disabled. It prefers
 `.tools\go\bin\go.exe` and falls back to Go on PATH. Run `.\build.ps1 -Test`
-to build and run the Go tests and vet. Close any running pqfs.exe before
-rebuilding.
+to build and run the Go tests and vet. Unmount all drives before rebuilding so Windows can replace pqfs.exe.
 
-All storage commands work without WinFsp. The mount management commands
-in the table below describe Linux. Windows mount options are listed separately. Hidden prompts use
+All storage commands work without WinFsp. The command table below uses
+Linux mount syntax. Windows uses drive letters. Hidden prompts use
 the attached console even when standard input is redirected. The v1 through v4
 formats are unchanged. Unmount and close a container before transferring
 it between systems. Windows locks and Linux locks may be independent.
@@ -46,7 +45,10 @@ machine installation, runtime exports, version and driver before prompting.
 Offline commands leave the DLL unloaded.
 
 ```powershell
-.\pqfs.exe mount .\demo.pqfs P:
+.\pqfs.exe mount --idle-timeout 15m .\demo.pqfs P:
+.\pqfs.exe status
+# Close open files and leave the drive before detaching.
+.\pqfs.exe unmount P:
 ```
 
 Mounts are **writable by default**. To inspect a container without changing
@@ -58,21 +60,34 @@ space for rewriting v1/v2 files and compacting v3/v4. Add
 for one writable mount.
 
 Use `auto` instead of `P:` to select a free drive letter. For a separate
-key, insert the key path before the container. The command stays in the
-foreground. Wait for the drive to appear, close open files and press Ctrl+C
-in the mount console to detach. Keep the sidecar lock in place throughout.
+key, insert the key path before the container. **Mounts run in the background
+by default.** The launcher prompts in the attached console and transfers
+the unlocked identity through an anonymous pipe. It returns after the worker
+verifies the container and Windows can access the drive. Leave the adjacent
+lock file in place. Use `--foreground` for diagnostics and Ctrl+C shutdown.
+
+- `status` lists responding pqfs workers for this user and Windows session.
+  It shows the drive, format, mode, process ID, idle timeout and container
+  path without unlocking the container or resetting the timer.
+- `unmount P:` asks the owning worker to detach. It refuses unrecognized or
+  stacked mappings and busy drives. Close files and directories and retry.
+  Foreground mounts also respond to this command.
+- Idle unmounting is off by default. With `--idle-timeout 15m`, filesystem
+  requests reset the timer. Open handles delay detachment and the worker
+  retries. Explorer and indexing services can keep a drive active.
+  Check `status` before assuming the drive has locked.
 
 The adapter restricts access to the mounting user. Read-only mounts deny
 writes through both file permissions and callbacks. Windows may report
 the volume itself as writable. Use exact names. The adapter rejects
 case-conflicting names and unsupported Windows filenames. Python's
 `Path.iterdir()` can report file not found on an empty drive root.
-Background operation, idle timeout, `status` and
-`unmount` are pending on Windows.
 
 [WinFsp](https://github.com/winfsp/winfsp) - Windows File System Proxy,
 Copyright (C) Bill Zissimopoulos. The Windows mount adapter uses
 [cgofuse](https://github.com/winfsp/cgofuse) under its [MIT license](LICENSE.cgofuse).
+Local control pipes use [go-winio](https://github.com/microsoft/go-winio)
+under its [MIT license](LICENSE.go-winio).
 
 ## Try it on Linux
 
@@ -143,7 +158,7 @@ The file data and index use age's hybrid ML-KEM-768 and X25519 recipients. **The
 
 To change a v4 passphrase, unmount and run `./pqfs passwd ~/vault.pqfs`. To protect a plain separate key or change its passphrase, use `./pqfs passwd ~/.config/pqfs/demo.key`. Both preserve the hybrid identity. For v4, pqfs verifies the live snapshot, rewraps the identity and copies the remaining ciphertext into a private replacement before atomic publication. Allow space for another full container. Older copies still unlock with their old credentials. Changing a passphrase does not revoke previously copied identities or securely erase previous files.
 
-Background mounting requires Linux procfs at `/proc`. The worker logs to local syslog when available. Use `--foreground` for terminal diagnostics. Ctrl+C in foreground mode or SIGTERM to the worker requests unmount.
+On Linux, background mounting requires procfs at `/proc`. The worker logs to local syslog when available. Use `--foreground` for terminal diagnostics. Ctrl+C in foreground mode or SIGTERM to the worker requests unmount.
 
 ## Read-only access and idle unmounting
 

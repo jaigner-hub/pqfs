@@ -20,6 +20,7 @@ if sys.argv[1:] in ([], ["--wsl"], ["--mount"], ["--mount", "--wsl"]):
     si.wShowWindow = 0
     r = sp.run(
         [sys.executable, __file__, "child", *sys.argv[1:]],
+        check=False,
         creationflags=sp.CREATE_NEW_CONSOLE,
         startupinfo=si,
         stdout=sp.PIPE,
@@ -91,7 +92,8 @@ def win(args, *answers, success=True, mounted=None):
             assert all(
                 a not in screen() and a.encode() not in stdout + stderr for a in answers
             )
-            assert (p.returncode == 0) == success, args[0]
+            assert (p.returncode == 0) == success, (args[0], p.returncode)
+            return stdout, stderr
         finally:
             if p.poll() is None:
                 p.kill()
@@ -111,6 +113,13 @@ def mount_test(box, password):
             if proc.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("drive did not appear")
             time.sleep(0.05)
+        # The drive letter can become visible before the mount handshake.
+        while drive.encode() + b" " not in sp.check_output(
+            [".\\pqfs.exe", "status"], timeout=5
+        ):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("mount did not reach readiness")
+            time.sleep(0.05)
         assert proc.poll() is None
         fsname = c.create_unicode_buffer(64)
         assert k.GetVolumeInformationW(
@@ -120,14 +129,20 @@ def mount_test(box, password):
 
     def check_mount(proc):
         await_drive(proc)
-        result = sp.run([".\\pqfs.exe", "passwd", box], capture_output=True, timeout=5)
+        result = sp.run(
+            [".\\pqfs.exe", "passwd", box], check=False, capture_output=True, timeout=5
+        )
         assert result.returncode and b"cannot lock container" in result.stderr
         # Both processes use this test's isolated console. Ignore Ctrl+C
         # here while WinFsp handles it in the foreground mount.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         assert k.GenerateConsoleCtrlEvent(0, 0)
 
-    win(["mount", "--read-only", box, drive], password, mounted=check_mount)
+    win(
+        ["mount", "--foreground", "--read-only", box, drive],
+        password,
+        mounted=check_mount,
+    )
     assert not root.exists()
     assert box.read_bytes() == before
     win(["check", box], password)
@@ -167,7 +182,7 @@ def mount_test(box, password):
         assert not scratch.exists()
         assert k.GenerateConsoleCtrlEvent(0, 0)
 
-    win(["mount", box, drive], password, mounted=writable)
+    win(["mount", "--foreground", box, drive], password, mounted=writable)
     assert not root.exists()
     win(["check", box], password)
     snapshot = box.read_bytes()
@@ -178,7 +193,7 @@ def mount_test(box, password):
         assert [item.name for item in root.iterdir()] == [saved]
         assert k.GenerateConsoleCtrlEvent(0, 0)
 
-    win(["mount", "--read-only", box, drive], password, mounted=verify)
+    win(["mount", "--foreground", "--read-only", box, drive], password, mounted=verify)
     assert snapshot == box.read_bytes()
 
     # A completed flush must survive abrupt termination of this worker.
@@ -192,7 +207,7 @@ def mount_test(box, password):
             proc.kill()
 
     win(
-        ["mount", "--no-auto-compact", box, drive],
+        ["mount", "--foreground", "--no-auto-compact", box, drive],
         password,
         mounted=crash,
         success=False,
@@ -203,8 +218,65 @@ def mount_test(box, password):
             raise RuntimeError("drive still present after crash")
         time.sleep(0.05)
     modified = b"done" + modified[4:]
-    win(["mount", "--read-only", box, drive], password, mounted=verify)
+    win(["mount", "--foreground", "--read-only", box, drive], password, mounted=verify)
+    background_test(box, password, saved, modified, drive)
     print("Windows v4 foreground mount and crash recovery passed")
+
+
+def background_test(box, password, saved, modified, drive):
+    def command(*args, success=True):
+        result = sp.run(
+            [".\\pqfs.exe", *args], check=False, capture_output=True, timeout=10
+        )
+        assert (result.returncode == 0) == success, (args[0], result.returncode)
+        return result.stdout if success else result.stderr
+
+    def listed():
+        return any(
+            line.startswith(drive.encode() + b" ") and str(box).encode() in line
+            for line in command("status").splitlines()
+        )
+
+    root = Path(drive + "/")
+    damaged = box.with_suffix(".damaged")
+    damaged.write_bytes(box.read_bytes()[:4096])
+    _, error = win(["mount", damaged, drive], password, success=False)
+    assert b"mount failed" in error and not listed()
+    assert not root.exists()
+    command("unmount", drive, success=False)
+
+    out, _ = win(["mount", box, drive], password)
+    try:
+        assert drive.encode() in out and listed()
+        with (root / saved).open("rb") as f:
+            assert f.read() == modified
+            assert b"busy" in command("unmount", drive, success=False)
+        assert b"cannot lock container" in command("mount", box, "auto", success=False)
+        assert b"cannot lock container" in command("passwd", box, success=False)
+        command("unmount", drive.lower())
+        assert not listed() and not root.exists()
+    finally:
+        if listed():
+            command("unmount", drive)
+
+    before = box.read_bytes()
+    win(["mount", "--read-only", "--idle-timeout", "2s", box, drive], password)
+    try:
+        assert listed()
+        time.sleep(1.3)
+        assert (root / saved).read_bytes() == modified
+        time.sleep(1.1)
+        assert listed()
+        deadline = time.monotonic() + 10
+        while listed():
+            if time.monotonic() > deadline:
+                raise RuntimeError("idle timeout failed")
+            time.sleep(0.2)
+        assert not root.exists() and before == box.read_bytes()
+    finally:
+        if listed():
+            command("unmount", drive)
+    print("Windows background mounts, busy refusal and idle unmount passed")
 
 
 def linux(args, *answers):

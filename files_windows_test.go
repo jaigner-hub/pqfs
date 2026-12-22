@@ -67,7 +67,7 @@ func TestPrivateBeforeWrite(t *testing.T) {
 }
 
 func TestInvalidWindowsMountCommands(t *testing.T) {
-	for _, command := range []string{"mount", "--mount-worker", "unmount", "status"} {
+	for _, command := range []string{"mount", "--mount-worker", "unmount"} {
 		if err := run([]string{command}); err == nil {
 			t.Fatal("accepted", command)
 		}

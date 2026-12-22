@@ -18,7 +18,7 @@ packaging binaries or bundling WinFsp.
 
 - `main.go` dispatches commands. `keys.go` accepts a prompt callback for age
   passphrase protection and atomic replacement of an existing identity.
-- `mount.go` parses mount options, owns the lock and handles signals and
+- `mount_options.go` parses shared mount flags. On Linux, `mount.go` owns the lock and handles signals and
   idle unmounting. `background.go` starts the detached worker, transfers
   the unlocked identity through a pipe and reports readiness or errors.
 - `management.go` implements `status`, `unmount` and Linux mount discovery. It reads
@@ -34,7 +34,10 @@ packaging binaries or bundling WinFsp.
   a mount. Keep the Linux go-fuse adapter in `fs.go`. Only Linux builds include
   `background.go`, `management.go`, `mount.go` and `fs.go`.
 - `mount_windows.go` and `fs_windows.go` implement experimental x64 pure-Go
-  foreground writable and read-only mounts. Keep WinFsp loading behind explicit mount
+  writable and read-only mounts. `background_windows.go` transfers the unlocked
+  identity over an anonymous pipe. `management_windows.go` owns readiness,
+  per-user/session local control pipes, busy checks and idle locking.
+  Keep WinFsp loading behind explicit mount
   requests. `mount_disabled_windows.go` keeps other builds storage-only.
 - `files_linux.go` and `files_windows.go` handle private creation, locking,
   replacement handles and publication. The corresponding `prompt_*.go`
@@ -71,7 +74,10 @@ rely on Windows locks and WSL flock coordinating concurrent access.
 For live Windows tests, use the x64 pure-Go build, WinFsp 2.2 and a free
 drive letter. The Go test mounts a populated v2 volume. The console test
 mounts disposable v4 data, checks locking, exercises writable operations,
-remounts read-only and kills its own worker after fsync to test recovery.
+remounts read-only and kills its own foreground worker after fsync to test
+recovery. It also checks background readiness, startup errors, status,
+busy refusal, manual unmount and idle unmount. Use explicit `--foreground`
+in any harness that needs the mount process handle.
 Combine `--mount --wsl` to verify the Windows-written container on Linux.
 
 ```powershell

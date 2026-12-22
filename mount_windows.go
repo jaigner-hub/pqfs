@@ -4,38 +4,41 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
 
 	"filippo.io/age"
-	"github.com/winfsp/cgofuse/fuse"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
-const windowsMountUsage = "pqfs mount [--foreground] [--read-only] [--no-auto-compact] [KEY] CONTAINER DRIVE:|auto"
-const mountCommands = " | " + windowsMountUsage
+const mountUsage = "pqfs mount [--foreground] [--read-only] [--idle-timeout DURATION] [--no-auto-compact] [KEY] CONTAINER DRIVE:|auto"
+const mountCommands = " | pqfs status | pqfs unmount DRIVE: | " + mountUsage
 const winfspNotice = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos\nhttps://github.com/winfsp/winfsp"
 const winfspHelp = "install or repair WinFsp 2.2 for x64 from https://winfsp.dev/rel/"
 
 func mountCommand(args []string) error {
-	if args[0] != "mount" {
-		return errors.New("Windows currently supports foreground mounts only; use Ctrl+C in the mount console to detach")
+	switch args[0] {
+	case "status":
+		if len(args) != 1 {
+			return usage
+		}
+		return windowsStatus(os.Stdout)
+	case "unmount":
+		if len(args) != 2 {
+			return usage
+		}
+		return windowsUnmount(args[1])
+	case "--mount-worker":
+		return windowsWorker(args[1:])
 	}
-	flags := flag.NewFlagSet("mount", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	foreground := flags.Bool("foreground", true, "")
-	noCompact := flags.Bool("no-auto-compact", false, "")
-	ro := flags.Bool("read-only", false, "")
-	if flags.Parse(args[1:]) != nil || !*foreground || (flags.NArg() != 2 && flags.NArg() != 3) {
-		return errors.New("usage: " + windowsMountUsage)
+	opts, paths, err := parseMount(args[1:])
+	if err != nil {
+		return err
 	}
-	paths := flags.Args()
 	mask, err := windows.GetLogicalDrives()
 	if err != nil {
 		return err
@@ -76,24 +79,40 @@ func mountCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Fprintln(os.Stderr, winfspNotice)
+	if !opts.foreground {
+		// A v4 passwd replaces the container. Deny delete sharing across
+		// the lock handoff so the worker sees the envelope we unlocked.
+		if len(paths) == 2 {
+			guard, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer guard.Close()
+		}
+		// Only the worker may hold the sidecar while serving. Release our
+		// prompt-time lock before it takes its own nonblocking lock.
+		if err = lock.Close(); err != nil {
+			return err
+		}
+		return launchWindowsWorker(args[1:], path, drive, id)
+	}
+	return serveWindows(path, drive, opts, id, lock, nil)
+}
+
+func serveWindows(path, drive string, opts mountOptions, id *age.HybridIdentity, lock, ready *os.File) error {
 	v, err := load(path, id)
 	if err != nil {
 		return err
 	}
-	fs, err := newWindowsView(v, *ro, *noCompact)
+	if opts.compact && v.tree.Version < 3 {
+		return errors.New("--auto-compact requires a v3 or v4 container")
+	}
+	fs, err := newWindowsView(v, opts.readOnly, opts.noCompact)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, winfspNotice)
-	mode := "writable"
-	if *ro {
-		mode = "read-only"
-	}
-	fmt.Fprintf(os.Stderr, "Starting %s mount on %s (Ctrl+C to detach)\n", mode, drive)
-	if !fuse.NewFileSystemHost(fs).Mount(drive, fs.options) {
-		return errors.New("WinFsp mount failed; check drive availability and driver installation")
-	}
-	return nil
+	return manageWindowsMount(fs, drive, opts.idle, lock, ready)
 }
 
 func selectDrive(s string, mask uint32) (string, error) {

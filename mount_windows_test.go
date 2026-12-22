@@ -248,3 +248,44 @@ func TestWindowsCompactionOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsDetachGate(t *testing.T) {
+	n, _ := chunkFile(t)
+	fs, err := newWindowsView(n.v, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.v.lastActivity = time.Now()
+	if wait, err := fs.beginDetach(time.Minute); wait <= 0 || err != nil || fs.stopping {
+		t.Fatal("ignored recent activity")
+	}
+	rc, fh := fs.Open("/note", fuse.O_RDONLY)
+	if rc != 0 {
+		t.Fatal(rc)
+	}
+	fs.v.lastActivity = time.Now().Add(-time.Minute)
+	if wait, err := fs.beginDetach(time.Second); wait <= 0 || err == nil || fs.stopping {
+		t.Fatal("idle detach ignored open file")
+	}
+	fs.Release("/note", fh)
+	if wait, err := fs.beginDetach(0); wait != 0 || err != nil || !fs.stopping {
+		t.Fatal("manual detach failed")
+	}
+	if rc, _ := fs.Open("/note", fuse.O_RDONLY); rc != -fuse.EBUSY {
+		t.Fatal("opened after shutdown began")
+	}
+	if fs.Unlink("/note") != -fuse.EBUSY {
+		t.Fatal("changed namespace during shutdown")
+	}
+}
+
+func TestDriveMapping(t *testing.T) {
+	if d, err := singleDevice([]uint16{'a', 0, 0}); err != nil || d != "a" {
+		t.Fatal(d, err)
+	}
+	for _, names := range [][]uint16{nil, {0}, {'a', 0, 'b', 0, 0}} {
+		if _, err := singleDevice(names); err == nil {
+			t.Fatal("accepted empty or stacked mapping")
+		}
+	}
+}

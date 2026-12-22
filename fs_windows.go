@@ -22,10 +22,12 @@ type winHandle struct {
 
 type windowsView struct {
 	fuse.FileSystemBase
-	v       *volume
-	options []string
-	handles map[uint64]winHandle
-	next    uint64
+	v           *volume
+	options     []string
+	handles     map[uint64]winHandle
+	next        uint64
+	stopping    bool
+	initialized chan struct{}
 }
 
 func newWindowsView(v *volume, readOnly, noCompact bool) (*windowsView, error) {
@@ -46,6 +48,12 @@ func newWindowsView(v *volume, readOnly, noCompact bool) (*windowsView, error) {
 	}
 	acl := "D:P(A;;" + rights + ";;;" + user.User.Sid.String() + ")"
 	return &windowsView{v: v, handles: make(map[uint64]winHandle), options: []string{"-o", "uid=-1,gid=-1,FileInfoTimeout=0,volname=pqfs,FileSystemName=pqfs,FileSecurity=" + acl}}, nil
+}
+
+func (fs *windowsView) Init() {
+	if fs.initialized != nil {
+		close(fs.initialized)
+	}
 }
 
 func (fs *windowsView) lookup(path string) *entry {
@@ -181,6 +189,9 @@ func (fs *windowsView) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 func (fs *windowsView) Open(path string, flags int) (int, uint64) {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY, 0
+	}
 	if fs.v.readOnly && flags&(fuse.O_ACCMODE|fuse.O_TRUNC|fuse.O_CREAT) != 0 {
 		return -fuse.EROFS, 0
 	}
@@ -202,6 +213,9 @@ func (fs *windowsView) Open(path string, flags int) (int, uint64) {
 func (fs *windowsView) Opendir(path string) (int, uint64) {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY, 0
+	}
 	e := fs.lookup(path)
 	if e == nil {
 		return -fuse.ENOENT, 0
@@ -258,6 +272,9 @@ func (fs *windowsView) Read(path string, b []byte, off int64, fh uint64) int {
 func (fs *windowsView) Write(path string, b []byte, off int64, fh uint64) int {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY
+	}
 	if fs.v.readOnly {
 		return -fuse.EROFS
 	}
@@ -281,6 +298,9 @@ func (fs *windowsView) Write(path string, b []byte, off int64, fh uint64) int {
 func (fs *windowsView) Truncate(path string, size int64, fh uint64) int {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY
+	}
 	if fs.v.readOnly {
 		return -fuse.EROFS
 	}
@@ -342,6 +362,9 @@ func conflicts(dir *entry, name string, except *entry) bool {
 func (fs *windowsView) add(path string, dir bool, flags int) (int, uint64) {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY, 0
+	}
 	if fs.v.readOnly {
 		return -fuse.EROFS, 0
 	}
@@ -367,6 +390,9 @@ func (fs *windowsView) Mkdir(path string, _ uint32) int { rc, _ := fs.add(path, 
 func (fs *windowsView) remove(path string, dir bool) int {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY
+	}
 	if fs.v.readOnly {
 		return -fuse.EROFS
 	}
@@ -382,6 +408,9 @@ func (fs *windowsView) Rmdir(path string) int  { return fs.remove(path, true) }
 func (fs *windowsView) Rename(src, dst string) int {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	if fs.stopping {
+		return -fuse.EBUSY
+	}
 	if fs.v.readOnly {
 		return -fuse.EROFS
 	}
@@ -400,6 +429,8 @@ func (fs *windowsView) Rename(src, dst string) int {
 }
 
 func (fs *windowsView) Statfs(_ string, st *fuse.Statfs_t) int {
+	fs.v.Lock()
+	defer fs.v.finishRequest()
 	dir, err := windows.UTF16PtrFromString(filepath.Dir(fs.v.path))
 	if err != nil {
 		return -fuse.EIO
