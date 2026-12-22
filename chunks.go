@@ -188,7 +188,7 @@ func loadV2(path string, f *os.File, id *age.HybridIdentity) (*volume, error) {
 func (v *volume) saveV2(create bool) error {
 	var src *os.File
 	if !create {
-		f, err := os.Open(v.path)
+		f, err := openForReplacement(v.path, false)
 		if err != nil {
 			return err
 		}
@@ -259,7 +259,7 @@ func (v *volume) saveV2(create bool) error {
 
 // Open files can outlive unlink or replacement. Pin the old encrypted inode
 // while handles exist, since the next packed container omits their data.
-func (n *node) detach(e *entry) error {
+func (n *fileNode) detach(e *entry) error {
 	if e == nil || e.opens == 0 || n.v.tree.Version == 1 {
 		return nil
 	}
@@ -277,11 +277,11 @@ func (e *entry) unpin() {
 	}
 }
 
-func (n *node) chunk(i int) ([]byte, error) {
+func (n *fileNode) chunk(i int) ([]byte, error) {
 	if n.e.pinned != nil {
 		return n.v.decode(n.e.pinned, n.e, i)
 	}
-	f, err := os.Open(n.v.path)
+	f, err := openForReplacement(n.v.path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (n *node) chunk(i int) ([]byte, error) {
 	return n.v.decode(f, n.e, i)
 }
 
-func (n *node) readChunks(buf []byte, off int64) (int, error) {
+func (n *fileNode) readChunks(buf []byte, off int64) (int, error) {
 	total := 0
 	for len(buf) > 0 && off < n.e.Size {
 		data, err := n.chunk(int(off / chunkSize))
@@ -306,7 +306,7 @@ func (n *node) readChunks(buf []byte, off int64) (int, error) {
 
 // Build a new block list before exposing the mutation. A zero descriptor
 // denotes a newly allocated zero-filled chunk until publication.
-func (n *node) update(size, off int64, data []byte) syscall.Errno {
+func (n *fileNode) update(size, off int64, data []byte) syscall.Errno {
 	e := n.e
 	next := make([]block, blockCount(size))
 	copy(next, e.Blocks)

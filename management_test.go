@@ -2,21 +2,10 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func TestMountInfo(t *testing.T) {
-	list := parseMounts("123 1 0:3 / /test\\040dir\\134path rw shared:1 - fuse.pqfs pqfs:v3:42:8 rw\n124 1 0:4 / /other rw - fuse.other pqfs rw\n")
-	if len(list) != 2 || !list[0].pqfs || list[0].path != `/test dir\path` || list[1].pqfs {
-		t.Fatalf("unexpected mounts %v", list)
-	}
-	if err := unmount(t.TempDir()); err == nil {
-		t.Fatal("accepted ordinary directory")
-	}
-}
 
 func TestInfo(t *testing.T) {
 	for _, version := range []string{"v1", "v2", "v3"} {
@@ -51,11 +40,11 @@ func TestAutomaticCompaction(t *testing.T) {
 	n, id := logNode(t)
 	path := n.v.path
 	for range 8 {
-		if _, errno := n.Write(t.Context(), nil, []byte("modified"), 0); errno != 0 {
+		if _, errno := n.write([]byte("modified"), 0); errno != 0 {
 			t.Fatal(errno)
 		}
 	}
-	f, err := os.Open(path)
+	f, err := openForReplacement(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +72,7 @@ func TestAutomaticCompaction(t *testing.T) {
 		t.Fatal("did not compact")
 	}
 	checkChunks(t, n, []byte("modified"))
-	if _, errno := n.Write(t.Context(), nil, []byte("after123"), 0); errno != 0 {
+	if _, errno := n.write([]byte("after123"), 0); errno != 0 {
 		t.Fatal(errno)
 	}
 	checkChunks(t, openLogNode(t, path, id), []byte("after123"))

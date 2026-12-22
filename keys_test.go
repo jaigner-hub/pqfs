@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func answers(t *testing.T, values ...string) promptFunc {
@@ -46,7 +45,7 @@ func TestProtectedKey(t *testing.T) {
 		t.Fatal("plaintext identity in protected file")
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || !privateFile(path, info) {
 		t.Fatal("expected private key", err)
 	}
 	if err = changePassword(path, answers(t, "incorrect")); err == nil {
@@ -64,14 +63,24 @@ func TestProtectedKey(t *testing.T) {
 	}
 }
 
-func TestMountOptions(t *testing.T) {
-	for _, args := range [][]string{{"--idle-timeout", "0s"}, {"--idle-timeout", "-1s"}, {"--idle-timeout", "broken"}, {"--read-only", "--auto-compact"}} {
-		if _, _, err := parseMount(append(args, "key", "box", "mnt")); err == nil {
-			t.Fatal("accepted invalid options", args)
-		}
+func TestPasswordLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.key")
+	if err := run([]string{"keygen", path}); err != nil {
+		t.Fatal(err)
 	}
-	opts, _, err := parseMount([]string{"--read-only", "--idle-timeout", "15m", "key", "box", "mnt"})
-	if err != nil || !opts.readOnly || opts.idle != 15*time.Minute {
-		t.Fatal("unexpected options", err)
+	f, err := openForReplacement(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err = lockFile(f); err != nil {
+		t.Fatal(err)
+	}
+	before := readBox(t, path)
+	if err = changePassword(path, answers(t)); err == nil {
+		t.Fatal("acquired second lock")
+	}
+	if !bytes.Equal(before, readBox(t, path)) {
+		t.Fatal("changed locked file")
 	}
 }

@@ -1,29 +1,73 @@
 # Working on pqfs
 
-pqfs is an experimental Linux FUSE filesystem backed by a single age-encrypted
+pqfs is an experimental filesystem with Linux FUSE and a native Windows storage CLI backed by a single age-encrypted
 container. Use disposable data for development. See [README.md](README.md) for
 the CLI, threat model, and current limits.
 
+Read [WINDOWS_ROADMAP.md](WINDOWS_ROADMAP.md) before Windows work. Update it
+as milestones, architectural decisions and known limitations change.
+
+## Licensing
+
+pqfs uses [GPL-3.0-only](LICENSE). Preserve attribution and third-party
+notices. Track the source and licensing of contributions and dependencies
+for future commercial licensing review. See the Windows roadmap before
+packaging binaries or bundling WinFsp.
+
 ## Code map
 
-- `main.go` dispatches commands. `keys.go` handles terminal prompts, age
+- `main.go` dispatches commands. `keys.go` accepts a prompt callback for age
   passphrase protection and atomic replacement of an existing identity.
 - `mount.go` parses mount options, owns the lock and handles signals and
   idle unmounting. `background.go` starts the detached worker, transfers
   the unlocked identity through a pipe and reports readiness or errors.
-- `management.go` implements `status`, `unmount` and `info`. It reads Linux
+- `management.go` implements `status`, `unmount` and Linux mount discovery. It reads
   mountinfo and resolves the container through the worker's lock descriptor.
+  `info.go` implements shared verified storage statistics.
 - `store.go` handles format detection, v1 snapshots, shared tree validation
   and atomic file publication. `chunks.go` handles age streams, v2 packing,
   chunk updates, open unlinked files and v1 migration.
 - `journal.go` handles v3 and v4 commits, recovery and compaction.
   `portable.go` handles the v4 key envelope, embedded-key migration,
   passphrase replacement and the shared mount lock.
-- `fs.go` implements go-fuse callbacks, inode handling and mutation rollback.
+- `mutation.go` and `chunks.go` implement file operations and rollback without
+  a mount. Keep the Linux go-fuse adapter in `fs.go`. Only Linux builds include
+  `background.go`, `management.go`, `mount.go` and `fs.go`.
+- `files_linux.go` and `files_windows.go` handle private creation, locking,
+  replacement handles and publication. The corresponding `prompt_*.go`
+  files handle controlling terminals and consoles.
 - Go tests cover the storage formats, recovery, management and benchmarks
   without FUSE. `smoke.sh`, `portable_smoke.py` and `stress.py` use live FUSE.
 
 ## Build and verify
+
+### Windows
+
+From PowerShell in the repository root, use the Go version in `go.mod` or newer.
+Use a trusted local NTFS directory and disposable data. WinFsp, a C compiler
+and administrator privileges are unnecessary for the storage CLI.
+
+```powershell
+if (Test-Path .tools/go/bin/go.exe) { $env:Path = "$PWD\.tools\go\bin;$env:Path" }
+$env:CGO_ENABLED = "0"
+go build -o pqfs.exe .
+go test ./...
+go vet ./...
+python windows_smoke.py
+```
+
+The smoke test uses Python 3.10+ and an isolated hidden console. It checks
+Unicode input, echo restoration, failed and successful password changes,
+verification and info. For interchange testing, also build `./pqfs` from
+this checkout in WSL Ubuntu and run `python windows_smoke.py --wsl` in
+PowerShell. This exchanges v2, v3 and v4 containers sequentially. Never
+rely on Windows locks and WSL flock coordinating concurrent access.
+
+For race tests only, set `$env:CGO_ENABLED = "1"` in a separate shell with a
+supported C compiler and run `go test -race ./...`. Keep the regular build
+pure Go. Run Linux checks as well for shared changes.
+
+### Linux
 
 Run from the project root with the Go version specified in `go.mod` or newer.
 The first line selects the workspace toolchain when present.
@@ -62,7 +106,8 @@ isolated tmpfs described in the README. Report unavailable live checks.
 - Keep passphrases and unlocked identities out of arguments and environment
   variables. Prompt via the controlling terminal before detaching. Preserve
   the hybrid identity across passphrase changes and test failed changes.
-- Keep key and container creation exclusive and private (0600). Use generated
+- Keep key and container creation exclusive and private (0600 on Linux,
+  protected current-user DACL on Windows). Use generated
   test keys. Keep local keys, containers, lock files, binaries, and toolchains
   out of version control.
 - Read each authenticated stream through EOF before using its plaintext.

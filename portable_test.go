@@ -13,14 +13,14 @@ import (
 func TestPortableMigration(t *testing.T) {
 	for _, source := range []struct {
 		name    string
-		newFile func(testing.TB) (*node, *age.HybridIdentity)
+		newFile func(testing.TB) (*fileNode, *age.HybridIdentity)
 	}{
 		{"v1", testFile}, {"v2", chunkFile}, {"v3", logNode},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			n, oldID := source.newFile(t)
 			want := bytes.Repeat([]byte("private data"), chunkSize/10)
-			if _, errno := n.Write(t.Context(), nil, want, 0); errno != 0 {
+			if _, errno := n.write(want, 0); errno != 0 {
 				t.Fatal(errno)
 			}
 			original := readBox(t, n.v.path)
@@ -45,7 +45,7 @@ func TestPortableMigration(t *testing.T) {
 			if v.tree.Version != 4 {
 				t.Fatal("wrong version")
 			}
-			checkChunks(t, &node{v: v, e: v.tree.Root.Children["note"]}, want)
+			checkChunks(t, &fileNode{v: v, e: v.tree.Root.Children["note"]}, want)
 			raw := readBox(t, dest)
 			if bytes.Contains(raw, []byte(id.String())) || bytes.Contains(raw, []byte("private data")) {
 				t.Fatal("plaintext in migrated file")

@@ -1,8 +1,40 @@
 # pqfs - The Post-Quantum File System
 
-A small, experimental Linux filesystem in one encrypted file. Tested on Ubuntu under WSL2. Use disposable data while the format and implementation are under development.
+An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports native offline storage commands. Use disposable data while the format and implementation are under development.
 
-## Try it
+[License](#license) - GPL-3.0-only
+
+## Windows storage CLI
+
+Use a modern x64 Windows system, Go 1.26.12 or newer and a trusted local NTFS
+directory. Run these commands from PowerShell with fresh disposable filenames.
+
+```powershell
+$env:CGO_ENABLED = "0"
+go build -o pqfs.exe .
+.\pqfs.exe init .\demo.pqfs
+.\pqfs.exe check .\demo.pqfs
+.\pqfs.exe info .\demo.pqfs
+.\pqfs.exe passwd .\demo.pqfs
+.\pqfs.exe check .\demo.pqfs
+```
+
+The command table below also applies to Windows except for `mount`, `status`
+and `unmount`, which require Linux. WinFsp is unnecessary. Hidden prompts use
+the attached console even when standard input is redirected. The v1 through v4
+formats are unchanged. Unmount and close a container before transferring
+it between systems. Windows locks and Linux locks may be independent.
+
+Windows creates private files with a protected current-user access list,
+flushes and closes the temporary file, then requests a single same-directory
+rename using FileRenameInfoEx. Filesystems lacking these permissions or rename
+semantics can fail. Close applications that deny delete sharing before
+retrying. Windows has no equivalent directory sync in this implementation.
+Power-loss durability of the rename is unverified. Avoid network shares,
+aliases, alternate data streams and synchronized directories. See
+[Windows roadmap](WINDOWS_ROADMAP.md) for limitations and future plans.
+
+## Try it on Linux
 
 Use a Linux filesystem such as your WSL home directory. You need Go 1.26.12 or newer, FUSE 3 (`sudo apt install fuse3` on Ubuntu), and access to `/dev/fuse`. The PATH line selects a local Go toolchain if you have one under `.tools/go`.
 
@@ -165,3 +197,20 @@ The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file
 - Use one local path in a trusted directory. Keep the adjacent .lock file in place. Avoid hard links, concurrent external modifications, and cloud sync during use. The lock coordinates pqfs mounts by path.
 - File names and contents are encrypted at rest. Container size and update timing remain visible. V2 through v4 also expose format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
 - age does not authenticate the sender or prevent rollback. Anyone with the recipient public key can construct a replacement. The check command verifies decryption and format, not provenance or freshness. This prototype has not undergone a security audit.
+
+## License
+
+Copyright (C) 2026 Jeff Aigner
+
+pqfs is free software distributed under the [GNU General Public License,
+version 3 only](LICENSE) (`GPL-3.0-only`). You may use pqfs commercially,
+modify it and redistribute it under those terms. It comes with no warranty
+to the extent permitted by law. Third-party components retain their own
+licenses.
+
+The project aims to remain open source and may offer paid support, services
+or separate commercial licenses in the future. The GPL already allows
+commercial use. No separate license is currently offered.
+
+Contributors retain copyright in their work and submit it under
+`GPL-3.0-only`. Contributions do not grant separate relicensing rights.

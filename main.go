@@ -11,7 +11,7 @@ import (
 	"filippo.io/age"
 )
 
-var usage = errors.New("usage: pqfs init [KEY] CONTAINER | pqfs init-log KEY CONTAINER | pqfs keygen [--passphrase] KEY | pqfs passwd KEY_OR_CONTAINER | pqfs check [KEY] CONTAINER | pqfs info [KEY] CONTAINER | pqfs compact [KEY] SOURCE DEST | pqfs migrate [--embed] KEY SOURCE DEST | pqfs status | pqfs unmount MOUNTPOINT | " + mountUsage)
+var usage = errors.New("usage: pqfs init [KEY] CONTAINER | pqfs init-log KEY CONTAINER | pqfs keygen [--passphrase] KEY | pqfs passwd KEY_OR_CONTAINER | pqfs check [KEY] CONTAINER | pqfs info [KEY] CONTAINER | pqfs compact [KEY] SOURCE DEST | pqfs migrate [--embed] KEY SOURCE DEST" + mountCommands)
 
 func main() {
 	log.SetFlags(0)
@@ -21,17 +21,11 @@ func main() {
 }
 
 func run(a []string) error {
-	if len(a) == 1 && a[0] == "status" {
-		return status(os.Stdout)
-	}
-	if len(a) == 2 && a[0] == "unmount" {
-		return unmount(a[1])
-	}
-	if len(a) > 0 && a[0] == "--mount-worker" {
-		return mountWorker(a[1:])
-	}
-	if len(a) > 0 && a[0] == "mount" {
-		return startMount(a[1:])
+	if len(a) > 0 {
+		switch a[0] {
+		case "mount", "unmount", "status", "--mount-worker":
+			return mountCommand(a)
+		}
 	}
 	if len(a) == 2 && a[0] == "passwd" {
 		return changePassword(a[1], promptPassword)

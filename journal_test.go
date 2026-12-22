@@ -11,7 +11,7 @@ import (
 	"filippo.io/age"
 )
 
-func logNode(t testing.TB) (*node, *age.HybridIdentity) {
+func logNode(t testing.TB) (*fileNode, *age.HybridIdentity) {
 	t.Helper()
 	n, id := chunkFile(t)
 	dest := n.v.path + ".log"
@@ -21,7 +21,7 @@ func logNode(t testing.TB) (*node, *age.HybridIdentity) {
 	return openLogNode(t, dest, id), id
 }
 
-func openLogNode(t testing.TB, path string, id *age.HybridIdentity) *node {
+func openLogNode(t testing.TB, path string, id *age.HybridIdentity) *fileNode {
 	t.Helper()
 	v, err := load(path, id)
 	if err != nil {
@@ -30,7 +30,7 @@ func openLogNode(t testing.TB, path string, id *age.HybridIdentity) *node {
 	if v.tree.Version != 3 || v.tree.Root.Children["note"] == nil {
 		t.Fatal("missing v3 note")
 	}
-	return &node{v: v, e: v.tree.Root.Children["note"]}
+	return &fileNode{v: v, e: v.tree.Root.Children["note"]}
 }
 
 func readBox(t *testing.T, path string) []byte {
@@ -50,7 +50,7 @@ func TestIncremental(t *testing.T) {
 	path := n.v.path
 	before := readBox(t, path)
 	original := n.e.Blocks[0].Position
-	if _, errno := n.Write(t.Context(), nil, []byte("test"), chunkSize+7); errno != 0 {
+	if _, errno := n.write([]byte("test"), chunkSize+7); errno != 0 {
 		t.Fatal(errno)
 	}
 	after := readBox(t, path)
@@ -82,7 +82,7 @@ func TestLogRecovery(t *testing.T) {
 	n, id := logNode(t)
 	path := n.v.path
 	before := readBox(t, path)
-	if _, errno := n.Write(t.Context(), nil, []byte("modified"), 0); errno != 0 {
+	if _, errno := n.write([]byte("modified"), 0); errno != 0 {
 		t.Fatal(errno)
 	}
 	after := readBox(t, path)
@@ -100,7 +100,7 @@ func TestLogRecovery(t *testing.T) {
 		}
 		old := openLogNode(t, path, id)
 		checkChunks(t, old, []byte("original"))
-		if _, errno := old.Write(t.Context(), nil, []byte("replaced"), 0); errno != 0 {
+		if _, errno := old.write([]byte("replaced"), 0); errno != 0 {
 			t.Fatal(errno)
 		}
 		checkChunks(t, openLogNode(t, path, id), []byte("replaced"))
@@ -164,7 +164,7 @@ func TestLogIOFailures(t *testing.T) {
 				t.Fatal("wrong publication state")
 			}
 			if n.v.uncertain {
-				if _, errno := n.Write(t.Context(), nil, []byte("another!"), 0); errno != syscall.EIO {
+				if _, errno := n.write([]byte("another!"), 0); errno != syscall.EIO {
 					t.Fatal("write after uncertain commit")
 				}
 			}
@@ -185,7 +185,7 @@ func BenchmarkLogOverwrite(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				data[0]++
-				if _, errno := n.Write(b.Context(), nil, data, 0); errno != 0 {
+				if _, errno := n.write(data, 0); errno != 0 {
 					b.Fatal(errno)
 				}
 			}

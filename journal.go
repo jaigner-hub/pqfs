@@ -142,7 +142,7 @@ func (v *volume) saveLog(create bool, source *os.File) error {
 			return v.appendLog(f, source, logStart)
 		})
 	}
-	f, err := os.OpenFile(v.path, os.O_RDWR, 0)
+	f, err := openForReplacement(v.path, true)
 	if err != nil {
 		return err
 	}

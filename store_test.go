@@ -19,8 +19,9 @@ func TestContainer(t *testing.T) {
 		if err := run(args); err == nil {
 			t.Fatal("overwrote existing file")
 		}
-		info, err := os.Stat(args[len(args)-1])
-		if err != nil || info.Mode().Perm() != 0600 {
+		filePath := args[len(args)-1]
+		info, err := os.Stat(filePath)
+		if err != nil || !privateFile(filePath, info) {
 			t.Fatal("expected private file", err)
 		}
 	}
@@ -34,8 +35,8 @@ func TestContainer(t *testing.T) {
 	}
 	name := "distinctive-private-filename"
 	v.tree.Root.Children[name] = &entry{}
-	file := &node{v: v, e: v.tree.Root.Children[name]}
-	if _, errno := file.Write(t.Context(), nil, []byte("private message"), 0); errno != 0 {
+	file := &fileNode{v: v, e: v.tree.Root.Children[name]}
+	if _, errno := file.write([]byte("private message"), 0); errno != 0 {
 		t.Fatal(errno)
 	}
 	b, err := os.ReadFile(path)
@@ -56,9 +57,9 @@ func TestContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file = &node{v: v, e: v.tree.Root.Children[name]}
+	file = &fileNode{v: v, e: v.tree.Root.Children[name]}
 	v.path = filepath.Join(d, "missing", "box")
-	if _, errno := file.Write(t.Context(), nil, []byte("changed completely"), 0); errno == 0 {
+	if _, errno := file.write([]byte("changed completely"), 0); errno == 0 {
 		t.Fatal("failed write did not roll back")
 	}
 	v.path = path

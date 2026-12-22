@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,7 +124,7 @@ func atomicFile(path string, create bool, write func(io.Writer) error) error {
 
 func atomicContainer(path string, create bool, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".pqfs-*")
+	f, err := privateTemp(dir)
 	if err != nil {
 		return err
 	}
@@ -139,24 +139,7 @@ func atomicContainer(path string, create bool, write func(*os.File) error) error
 	if err != nil {
 		return err
 	}
-	if create {
-		err = os.Link(f.Name(), path)
-	} else {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		return err
-	}
-	// Publication has committed. Rolling back memory now would diverge from disk.
-	d, err := os.Open(dir)
-	if err == nil {
-		err = d.Sync()
-		d.Close()
-	}
-	if err != nil {
-		log.Printf("warning: directory sync failed, crash durability uncertain: %v", err)
-	}
-	return nil
+	return publish(f.Name(), path, create)
 }
 
 func (v *volume) save(create bool) error {

@@ -10,7 +10,7 @@ import (
 	"filippo.io/age"
 )
 
-func chunkFile(t testing.TB) (*node, *age.HybridIdentity) {
+func chunkFile(t testing.TB) (*fileNode, *age.HybridIdentity) {
 	t.Helper()
 	n, id := testFile(t)
 	dest := n.v.path + ".v2"
@@ -20,7 +20,7 @@ func chunkFile(t testing.TB) (*node, *age.HybridIdentity) {
 	return reopen(t, dest, id), id
 }
 
-func reopen(t testing.TB, path string, id *age.HybridIdentity) *node {
+func reopen(t testing.TB, path string, id *age.HybridIdentity) *fileNode {
 	t.Helper()
 	v, err := load(path, id)
 	if err != nil {
@@ -29,10 +29,10 @@ func reopen(t testing.TB, path string, id *age.HybridIdentity) *node {
 	if v.tree.Version != 2 || v.tree.Root.Children["note"] == nil {
 		t.Fatal("missing v2 file")
 	}
-	return &node{v: v, e: v.tree.Root.Children["note"]}
+	return &fileNode{v: v, e: v.tree.Root.Children["note"]}
 }
 
-func checkChunks(t testing.TB, n *node, want []byte) {
+func checkChunks(t testing.TB, n *fileNode, want []byte) {
 	t.Helper()
 	buf := make([]byte, len(want)+1)
 	count, err := n.readChunks(buf, 0)
@@ -82,7 +82,7 @@ func TestChunkUpdates(t *testing.T) {
 	before := n.e.Blocks
 	patch := []byte("boundary")
 	copy(want[chunkSize-2:], patch)
-	if _, errno := n.Write(t.Context(), nil, patch, chunkSize-2); errno != 0 {
+	if _, errno := n.write(patch, chunkSize-2); errno != 0 {
 		t.Fatal(errno)
 	}
 	n = reopen(t, n.v.path, id)
@@ -102,7 +102,7 @@ func TestChunkUpdates(t *testing.T) {
 		n = reopen(t, n.v.path, id)
 		checkChunks(t, n, want)
 	}
-	if _, errno := n.Write(t.Context(), nil, []byte{1}, maxFileSize); errno != syscall.EFBIG {
+	if _, errno := n.write([]byte{1}, maxFileSize); errno != syscall.EFBIG {
 		t.Fatal(errno)
 	}
 }
@@ -128,35 +128,13 @@ func TestChunkDamage(t *testing.T) {
 	}
 }
 
-func TestOpenUnlinked(t *testing.T) {
-	n, id := chunkFile(t)
-	parent := &node{v: n.v, e: n.v.tree.Root}
-	h, _, _ := n.Open(t.Context(), 0)
-	if errno := parent.Unlink(t.Context(), "note"); errno != 0 {
-		t.Fatal(errno)
-	}
-	checkChunks(t, n, []byte("original"))
-	if _, errno := n.Write(t.Context(), h, []byte("X"), 0); errno != 0 {
-		t.Fatal(errno)
-	}
-	buf := make([]byte, 8)
-	if _, err := n.readChunks(buf, 0); err != nil || !bytes.Equal(buf, []byte("Xriginal")) {
-		t.Fatal("unlinked write failed")
-	}
-	n.Release(t.Context(), h)
-	v, err := load(n.v.path, id)
-	if err != nil || len(v.tree.Root.Children) != 0 || n.e.pinned != nil {
-		t.Fatal("unlink failed", err)
-	}
-}
-
 func TestLargeChunkFile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large container")
 	}
 	n, id := chunkFile(t)
 	off := int64(33 << 20)
-	if _, errno := n.Write(t.Context(), nil, []byte{42}, off); errno != 0 {
+	if _, errno := n.write([]byte{42}, off); errno != 0 {
 		t.Fatal(errno)
 	}
 	n = reopen(t, n.v.path, id)
@@ -179,7 +157,7 @@ func BenchmarkChunkOverwrite(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				data[0]++
-				if count, errno := n.Write(b.Context(), nil, data, 0); errno != 0 || count != uint32(len(data)) {
+				if count, errno := n.write(data, 0); errno != 0 || count != uint32(len(data)) {
 					b.Fatalf("write returned %d, %v", count, errno)
 				}
 			}

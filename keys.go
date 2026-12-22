@@ -3,63 +3,18 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
+
 	"io"
 	"os"
-	"os/signal"
+
 	"strings"
-	"syscall"
 
 	"filippo.io/age"
-	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 const maxKeySize = 16 << 10
 
 type promptFunc func(string) ([]byte, error)
-
-// Always use the controlling terminal. Restore echo on Ctrl+C as well as
-// normal completion, even when stdin or stdout has been redirected.
-func promptPassword(label string) ([]byte, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, errors.New("passphrase requires a controlling terminal")
-	}
-	defer tty.Close()
-	fd := int(tty.Fd())
-	state, err := term.GetState(fd)
-	if err != nil {
-		return nil, err
-	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(signals)
-	defer fmt.Fprintln(tty)
-	defer term.Restore(fd, state)
-	// Turn echo off before displaying the prompt, including for fast paste.
-	attrs, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-	if err != nil {
-		return nil, err
-	}
-	attrs.Lflag &^= unix.ECHO
-	if err = unix.IoctlSetTermios(fd, unix.TCSETS, attrs); err != nil {
-		return nil, err
-	}
-	fmt.Fprint(tty, label)
-	type result struct {
-		data []byte
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() { p, err := term.ReadPassword(fd); done <- result{p, err} }()
-	select {
-	case r := <-done:
-		return r.data, r.err
-	case <-signals:
-		return nil, errors.New("passphrase entry interrupted")
-	}
-}
 
 func parseKey(b []byte) (*age.HybridIdentity, error) {
 	id, err := age.ParseHybridIdentity(strings.TrimSpace(string(b)))
@@ -156,17 +111,18 @@ func changePassword(path string, prompt promptFunc) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	// On Windows Lstat resolves the file ID lazily. Capture it before opening.
+	if !info.Mode().IsRegular() || !os.SameFile(info, info) {
 		return errors.New("passwd requires a regular key or container file")
 	}
 	// Serialize passphrase changes. A waiter must not replace a different
 	// identity after another process has already published a new inode.
-	f, err := os.Open(path)
+	f, err := openForReplacement(path, false)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = lockFile(f); err != nil {
 		return err
 	}
 	locked, err := f.Stat()

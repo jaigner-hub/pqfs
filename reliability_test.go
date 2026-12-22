@@ -17,7 +17,7 @@ import (
 	"filippo.io/age"
 )
 
-func testFile(t testing.TB) (*node, *age.HybridIdentity) {
+func testFile(t testing.TB) (*fileNode, *age.HybridIdentity) {
 	t.Helper()
 	id, err := age.GenerateHybridIdentity()
 	if err != nil {
@@ -32,10 +32,10 @@ func testFile(t testing.TB) (*node, *age.HybridIdentity) {
 	if err := v.save(true); err != nil {
 		t.Fatal(err)
 	}
-	return &node{v: v, e: e}, id
+	return &fileNode{v: v, e: e}, id
 }
 
-func checkFile(t *testing.T, n *node, id *age.HybridIdentity, want []byte) {
+func checkFile(t *testing.T, n *fileNode, id *age.HybridIdentity, want []byte) {
 	t.Helper()
 	if !bytes.Equal(n.e.Data, want) {
 		t.Fatal("unexpected in-memory contents")
@@ -51,14 +51,14 @@ func checkFile(t *testing.T, n *node, id *age.HybridIdentity, want []byte) {
 }
 
 func TestInterruptedPublication(t *testing.T) {
-	// Run in a child so SIGKILL bypasses all deferred cleanup. The child
+	// Run in a child so forced termination bypasses all deferred cleanup. The child
 	// works only in the disposable directory selected by the parent.
 	if os.Getenv("PQFS_CRASH_HELPER") == "1" {
 		err := atomicFile("box.pqfs", false, func(w io.Writer) error {
 			if _, err := w.Write([]byte("age-encryption.org/v1\n")); err != nil {
 				return err
 			}
-			return syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			return killSelf()
 		})
 		t.Fatalf("child survived interrupted write: %v", err)
 	}
@@ -74,15 +74,15 @@ func TestInterruptedPublication(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PQFS_CRASH_HELPER=1")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if ctx.Err() != nil || !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-		t.Fatalf("expected SIGKILL, got %v (%v): %s", err, ctx.Err(), out)
+	if ctx.Err() != nil || !errors.As(err, &exit) || !killed(exit) {
+		t.Fatalf("expected forced termination, got %v (%v): %s", err, ctx.Err(), out)
 	}
 	stale, err := filepath.Glob(filepath.Join(cmd.Dir, ".pqfs-*"))
 	if err != nil || len(stale) != 1 {
 		t.Fatal("expected one interrupted temporary file", err)
 	}
 	checkFile(t, n, id, []byte("original"))
-	if _, errno := n.Write(t.Context(), nil, []byte("recovery"), 0); errno != 0 {
+	if _, errno := n.write([]byte("recovery"), 0); errno != 0 {
 		t.Fatal(errno)
 	}
 	checkFile(t, n, id, []byte("recovery"))
@@ -91,7 +91,7 @@ func TestInterruptedPublication(t *testing.T) {
 func TestSnapshotLimitRollback(t *testing.T) {
 	n, id := testFile(t)
 	// Base64 alone fills the limit. JSON metadata pushes it over.
-	count, errno := n.Write(t.Context(), nil, []byte{1}, maxSnapshot*3/4-1)
+	count, errno := n.write([]byte{1}, maxSnapshot*3/4-1)
 	if count != 0 || errno != syscall.ENOSPC {
 		t.Fatalf("got %d bytes, %v", count, errno)
 	}
@@ -110,13 +110,13 @@ func TestConcurrentChunkWrites(t *testing.T) {
 	checkChunks(t, reopen(t, n.v.path, id), []byte("abcdefgh"))
 }
 
-func concurrentWrites(t *testing.T, n *node) {
+func concurrentWrites(t *testing.T, n *fileNode) {
 	t.Helper()
 	want := []byte("abcdefgh")
 	var wg sync.WaitGroup
 	for i := range want {
 		wg.Go(func() {
-			count, errno := n.Write(t.Context(), nil, want[i:i+1], int64(i))
+			count, errno := n.write(want[i:i+1], int64(i))
 			if count != 1 || errno != 0 {
 				t.Errorf("write at %d returned %d, %v", i, count, errno)
 			}
@@ -157,7 +157,7 @@ func BenchmarkOverwrite(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				data[0]++
-				if count, errno := n.Write(b.Context(), nil, data, 0); errno != 0 || count != uint32(len(data)) {
+				if count, errno := n.write(data, 0); errno != 0 || count != uint32(len(data)) {
 					b.Fatalf("write returned %d, %v", count, errno)
 				}
 			}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
 
 	"filippo.io/age"
 )
@@ -79,11 +78,11 @@ func unlockContainer(path string, prompt promptFunc) (*age.HybridIdentity, error
 }
 
 func lockContainer(path string) (*os.File, error) {
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	lock, err := openSidecar(path + ".lock")
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = lockFile(lock); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("cannot lock container: %w", err)
 	}

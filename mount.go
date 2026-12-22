@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -134,7 +136,7 @@ func serveMount(paths []string, id *age.HybridIdentity, opts mountOptions, statu
 	if opts.idle > 0 {
 		v.lastActivity = time.Now()
 	}
-	server, err := fs.Mount(mount, &node{v: v, e: v.tree.Root}, &fs.Options{
+	server, err := fs.Mount(mount, &node{fileNode: fileNode{v: v, e: v.tree.Root}}, &fs.Options{
 		UID: uint32(os.Getuid()), GID: uint32(os.Getgid()),
 		MountOptions: fuse.MountOptions{Name: "pqfs", FsName: fmt.Sprintf("pqfs:v%d:%d:%d", v.tree.Version, os.Getpid(), lock.Fd()), Options: options},
 	})
@@ -189,4 +191,22 @@ func serveMount(paths []string, id *age.HybridIdentity, opts mountOptions, statu
 			}
 		}
 	}
+}
+
+const mountCommands = " | pqfs status | pqfs unmount MOUNTPOINT | " + mountUsage
+
+func mountCommand(a []string) error {
+	if len(a) == 1 && a[0] == "status" {
+		return status(os.Stdout)
+	}
+	if len(a) == 2 && a[0] == "unmount" {
+		return unmount(a[1])
+	}
+	if len(a) > 0 && a[0] == "--mount-worker" {
+		return mountWorker(a[1:])
+	}
+	if len(a) > 0 && a[0] == "mount" {
+		return startMount(a[1:])
+	}
+	return usage
 }
