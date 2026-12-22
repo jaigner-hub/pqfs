@@ -1,6 +1,6 @@
 # Working on pqfs
 
-pqfs is an experimental filesystem with Linux FUSE and a native Windows storage CLI backed by a single age-encrypted
+pqfs is an experimental filesystem with Linux FUSE and a native Windows CLI and read-only drive mounts backed by a single age-encrypted
 container. Use disposable data for development. See [README.md](README.md) for
 the CLI, threat model, and current limits.
 
@@ -33,6 +33,9 @@ packaging binaries or bundling WinFsp.
 - `mutation.go` and `chunks.go` implement file operations and rollback without
   a mount. Keep the Linux go-fuse adapter in `fs.go`. Only Linux builds include
   `background.go`, `management.go`, `mount.go` and `fs.go`.
+- `mount_windows.go` and `fs_windows.go` implement experimental x64 pure-Go
+  foreground read-only mounts. Keep WinFsp loading behind explicit mount
+  requests. `mount_disabled_windows.go` keeps other builds storage-only.
 - `files_linux.go` and `files_windows.go` handle private creation, locking,
   replacement handles and publication. The corresponding `prompt_*.go`
   files handle controlling terminals and consoles.
@@ -63,6 +66,18 @@ this checkout in WSL Ubuntu and run `python windows_smoke.py --wsl` in
 PowerShell. This exchanges v2, v3 and v4 containers sequentially. Never
 rely on Windows locks and WSL flock coordinating concurrent access.
 
+For live Windows tests, use the x64 pure-Go build, WinFsp 2.2 and a free
+drive letter. The Go test mounts a populated v2 volume. The console test
+mounts v4, checks the passwd lock and sends Ctrl+C in an isolated console.
+
+```powershell
+$env:PQFS_TEST_WINFSP = "1"
+go test -count=1 -run TestLiveWindowsView -v
+Remove-Item Env:PQFS_TEST_WINFSP
+python windows_smoke.py --mount
+```
+
+The race build covers shared storage and excludes the pure-Go adapter.
 For race tests only, set `$env:CGO_ENABLED = "1"` in a separate shell with a
 supported C compiler and run `go test -race ./...`. Keep the regular build
 pure Go. Run Linux checks as well for shared changes.

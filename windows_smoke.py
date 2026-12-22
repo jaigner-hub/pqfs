@@ -2,6 +2,7 @@
 
 import ctypes as c
 import secrets
+import signal
 import struct
 import subprocess as sp
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 if not __debug__:
     raise RuntimeError("run with Python assertions enabled")
-if sys.argv[1:] in ([], ["--wsl"]):
+if sys.argv[1:] in ([], ["--wsl"], ["--mount"]):
     si = sp.STARTUPINFO()
     si.dwFlags = sp.STARTF_USESHOWWINDOW
     si.wShowWindow = 0
@@ -50,10 +51,12 @@ def screen():
     return b.value
 
 
-def win(args, *answers, success=True):
+def win(args, *answers, success=True, mounted=None):
     m = mode()
     # Reset only this private console so prompts cannot scroll out of view.
-    assert k.FillConsoleOutputCharacterW(o, c.c_wchar(" "), 4096, 0, c.byref(c.c_uint()))
+    assert k.FillConsoleOutputCharacterW(
+        o, c.c_wchar(" "), 4096, 0, c.byref(c.c_uint())
+    )
     assert k.SetConsoleCursorPosition(o, 0)
     cnt = 0
     with sp.Popen(
@@ -79,6 +82,8 @@ def win(args, *answers, success=True):
                 assert k.WriteConsoleInputW(
                     h, data, len(data) // 20, c.byref(c.c_uint())
                 )
+            if mounted:
+                mounted(p)
             stdout, stderr = p.communicate(timeout=15)
             assert mode() == m
             assert all(
@@ -88,6 +93,35 @@ def win(args, *answers, success=True):
         finally:
             if p.poll() is None:
                 p.kill()
+
+
+def mount_test(box, password):
+    before = box.read_bytes()
+    mask = k.GetLogicalDrives()
+    assert mask
+    letter = next(i for i in range(25, 2, -1) if not mask & (1 << i))
+    drive = chr(65 + letter) + ":"
+    root = Path(drive + "/")
+
+    def check_mount(proc):
+        deadline = time.monotonic() + 15
+        while not root.is_dir():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("drive did not appear")
+            time.sleep(0.05)
+        assert proc.poll() is None
+        result = sp.run([".\\pqfs.exe", "passwd", box], capture_output=True, timeout=5)
+        assert result.returncode and b"cannot lock container" in result.stderr
+        # Both processes use this test's isolated console. Ignore Ctrl+C
+        # here while WinFsp handles it in the foreground mount.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        assert k.GenerateConsoleCtrlEvent(0, 0)
+
+    win(["mount", "--read-only", box, drive], password, mounted=check_mount)
+    assert not root.exists()
+    assert box.read_bytes() == before
+    win(["check", box], password)
+    print("Windows v4 foreground mount passed")
 
 
 def linux(args, *answers):
@@ -112,7 +146,7 @@ def linux(args, *answers):
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
     root = Path(d).relative_to(Path.cwd())
     v = root / "vol.pqfs"
-    a, b = ["é" + secrets.token_hex(10) for i in range(2)]
+    a, b = ["Ã©" + secrets.token_hex(10) for i in range(2)]
     win(["init", v], a, a)
     win(["info", v], a)
     win(["passwd", v], a, a, b, success=False)
@@ -121,6 +155,8 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
     win(["check", v], a, success=False)
     win(["check", v], b)
     print("Windows console passed")
+    if "--mount" in sys.argv:
+        mount_test(v, b)
     if "--wsl" not in sys.argv:
         sys.exit(0)
     linux(["check", v.as_posix()], b)

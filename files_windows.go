@@ -11,12 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const mountCommands = ""
-
-func mountCommand([]string) error {
-	return errors.New("mount, status and unmount require Linux")
-}
-
 // Windows byte-range locks are mandatory. Lock one byte beyond any pqfs
 // payload so independent reads of the locked key and journal still work.
 func lockFile(f *os.File) error {

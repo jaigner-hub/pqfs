@@ -1,6 +1,6 @@
 # pqfs - The Post-Quantum File System
 
-An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports native offline storage commands. Use disposable data while the format and implementation are under development.
+An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports offline storage commands and experimental read-only drive mounts. Use disposable data while the format and implementation are under development.
 
 [License](#license) - GPL-3.0-only
 
@@ -19,8 +19,8 @@ go build -o pqfs.exe .
 .\pqfs.exe check .\demo.pqfs
 ```
 
-The command table below also applies to Windows except for `mount`, `status`
-and `unmount`, which require Linux. WinFsp is unnecessary. Hidden prompts use
+All storage commands work without WinFsp. The mount management commands
+in the table below describe Linux. Windows mount options are listed separately. Hidden prompts use
 the attached console even when standard input is redirected. The v1 through v4
 formats are unchanged. Unmount and close a container before transferring
 it between systems. Windows locks and Linux locks may be independent.
@@ -33,6 +33,34 @@ retrying. Windows has no equivalent directory sync in this implementation.
 Power-loss durability of the rename is unverified. Avoid network shares,
 aliases, alternate data streams and synchronized directories. See
 [Windows roadmap](WINDOWS_ROADMAP.md) for limitations and future plans.
+
+### Experimental Windows read-only drive
+
+Build as above on x64. Install [WinFsp](https://winfsp.dev/rel/) 2.2
+(tested) or a later 2.x version for mounting. The mount command checks the
+machine installation, runtime exports, version and driver before prompting.
+Offline commands leave the DLL unloaded.
+
+```powershell
+.\pqfs.exe mount --read-only .\demo.pqfs P:
+```
+
+Use `auto` instead of `P:` to select a free drive letter. For a separate
+key, insert the key path before the container. The command stays in the
+foreground. Wait for the drive to appear, close open files and press Ctrl+C
+in the mount console to detach. Keep the sidecar lock in place throughout.
+
+The adapter restricts access to the mounting user through a read-only
+file access list and rejects writes in the callbacks. Windows may report
+the volume itself as writable. Use exact names. The adapter rejects
+case-conflicting names and unsupported Windows filenames. Python's
+`Path.iterdir()` can report file not found on an empty drive root.
+Writable mounts, background operation, idle timeout, `status` and
+`unmount` are pending on Windows.
+
+[WinFsp](https://github.com/winfsp/winfsp) - Windows File System Proxy,
+Copyright (C) Bill Zissimopoulos. The Windows mount adapter uses
+[cgofuse](https://github.com/winfsp/cgofuse) under its [MIT license](LICENSE.cgofuse).
 
 ## Try it on Linux
 

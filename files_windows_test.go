@@ -66,7 +66,7 @@ func TestPrivateBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestWindowsMountUnavailable(t *testing.T) {
+func TestInvalidWindowsMountCommands(t *testing.T) {
 	for _, command := range []string{"mount", "--mount-worker", "unmount", "status"} {
 		if err := run([]string{command}); err == nil {
 			t.Fatal("accepted", command)

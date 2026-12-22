@@ -1,6 +1,6 @@
 # Windows roadmap
 
-Phase 1 delivers the offline storage CLI. Keep [AGENTS.md](AGENTS.md) as
+Phase 1 is complete. Phase 2 is underway. Keep [AGENTS.md](AGENTS.md) as
 the source of security, persistence and test requirements. Update this
 document when a milestone ships or a compatibility assumption changes.
 
@@ -11,7 +11,7 @@ document when a milestone ships or a compatibility assumption changes.
   migration and passphrase changes use the shared v1–v4 engine. The age
   hybrid identity, authenticated streams, layouts and journal rules are unchanged.
 - Linux retains go-fuse, procfs, syslog, worker startup, signals and mount
-  management. Windows rejects mount commands before unlocking anything.
+  management. The first Windows build supported offline commands only.
 - Platform files isolate console prompts, private creation, locking and
   publication. Windows uses Unicode console reads with echo disabled, a
   protected user DACL, nonblocking LockFileEx beyond the payload and a
@@ -48,14 +48,35 @@ Test sudden power loss, disk exhaustion on an isolated volume, removable
 media, older Windows versions and filesystem capabilities before expanding
 support. Do not relax ACLs, locking or atomicity for unsupported media.
 
-## Next — application and mount boundaries
+## Phase 2 - foreground read-only mounts
+
+The Windows amd64 build with CGO_ENABLED=0 now uses cgofuse v1.6.0 and
+the machine-registered WinFsp DLL. Only an explicit mount loads it.
+The adapter checks required exports, requires WinFsp 2.x starting at 2.2,
+and calls driver preflight before unlocking. WinFsp 2.2 was tested locally.
+Other Windows builds retain storage-only support.
+
+Completed explicit and automatic drive selection, verification under the
+sidecar lock, current-user read access, callback write rejection and Ctrl+C
+shutdown. Live tests covered v2 multi-chunk reads, blocked writes and v4
+passphrase change refusal while mounted. An isolated process test checks
+that offline storage leaves the WinFsp DLL unloaded.
+
+Known limitations include exact-case lookup, Python directory enumeration
+errors at an empty root, and no volume-wide read-only flag in the WinFsp
+FUSE layer. Test Explorer, missing and incompatible installations on clean
+machines, and additional name and access-control cases. Next implement
+writable handle lifetimes and rollback, background management, status,
+safe unmount and idle locking. Keep read-only behavior explicit.
+
+### Architecture and remaining work
 
 1. Keep one storage implementation. Introduce an application layer for
    volume sessions, structured stats, commands, cancellation, lock ownership,
    activity tracking and closing. Inject prompts using promptFunc. Split
    these services out of package main as additional frontends arrive.
    CLI formatting, GUI presentation and OS handles belong in adapters.
-2. Implement a Windows-only mount adapter with WinFsp and cgofuse. Prefer
+2. Maintain a Windows-only mount adapter with WinFsp and cgofuse. Prefer
    CGO_ENABLED=0. On an explicit mount request, check for a trusted
    installation of the correct architecture, supported runtime version,
    driver and required exports. Load from a trusted installation path.
@@ -66,8 +87,6 @@ support. Do not relax ACLs, locking or atomicity for unsupported media.
    upgrade instructions with the [official download](https://winfsp.dev/rel/).
    Test missing, stale, wrong-architecture and working installations. In
    every case CLI, GUI startup and unmounted operations must remain usable.
-   Runtime detection is deferred until the mount adapter has a tested
-   compatibility range.
 4. Support automatic and manual drive letters. Test collisions, case and
    reserved-name handling, open handles, read-only enforcement in both
    adapter and engine, readiness, recovery and safe unmount. Never silently
@@ -118,7 +137,7 @@ commercial terms, verify rights to every included contribution and dependency.
 Obtain any additional permissions needed, including for WinFsp.
 
 **WinFsp redistribution review remains open.**
-Before linking or bundling, review the pinned WinFsp release, cgofuse,
+Before distributing linked builds or bundling, review the pinned WinFsp release, cgofuse,
 installer and all distributed components. Confirm a compatible licensing
 route and meet its notice and source obligations. Do not assume permission
 to redistribute or bundle an MSI. No installer or runtime is included yet.
