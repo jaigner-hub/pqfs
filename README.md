@@ -103,11 +103,20 @@ or manual drive letter, set read-only access or an idle timeout if desired,
 then mount. WinFsp is required for mounting. Verification and passphrase
 changes use native prompts and can run without WinFsp. Passing a drive-letter
 .pqfs path to the manager selects it for confirmation in the current session.
-No Explorer association is installed.
+
+To enable Explorer double-clicks for your account, run
+`.\pqfs-gui.exe --register` from the location where the executable will
+stay. Double-clicking selects the container in the manager. Review the path
+and mount options before clicking Mount. Windows may ask you to choose
+pqfs under **Open with**. Existing Windows user choices are preserved.
+Run `.\pqfs-gui.exe --unregister` before moving or deleting the executable.
+Both actions are optional and require no administrator access.
 
 **Exiting the manager leaves mounted drives unlocked.** Use Refresh and
 Unmount before exiting to lock them. When the tray is available, closing
-the window hides it. Click the tray icon to bring it back.
+the window hides it. Click the tray icon to bring it back. Right-click to open a container,
+unmount an individual drive or exit. Select a drive in the manager to
+see its container path.
 
 Windows detach ignores root directory handles opened by the desktop shell
 because Explorer keeps watches there. This includes other root opens by that

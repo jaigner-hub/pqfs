@@ -126,9 +126,14 @@ user-restricted selection pipe. It reuses the CLI storage and worker routines.
 The v4 preview supports creation, verification, passphrase changes, drive
 selection, idle and read-only options, listing and unmounting. Exit leaves
 independent workers running. Private desktop tests covered prompts, cancellation,
-verification and live read-only mount and detach. Check Explorer tray behavior,
-second-instance activation and display scaling on interactive desktops.
-Explorer registration, coordinated shutdown, migration, compaction and
+verification and live read-only mount and detach. The user confirmed both writable
+and read-only GUI mounts. The manager now supports optional per-user
+Explorer registration with --register and --unregister. Double-clicks
+select a container for explicit confirmation. The tray menu supports
+per-drive unmount. Tests covered disposable registry keys, menu commands
+and second-instance activation with spaces in the path. Check actual
+Explorer double-clicks, tray interaction and scaling on a desktop.
+Coordinated shutdown, migration, compaction and
 separate-key management in the GUI remain pending.
 
 ## Native GUI and driverless browser

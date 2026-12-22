@@ -108,7 +108,8 @@ python windows_smoke.py --stress --wsl
 ```
 
 Stress tests require WinFsp and intentionally kill foreground test workers
-during writes. Omit --wsl to skip Linux verification. Check tray hide and
+during writes. Omit --wsl to skip Linux verification. Test Explorer registration through TestAssociation with its disposable
+registry root. Keep live registration opt-in. Check tray hide and
 restore manually on an Explorer desktop. Detach may ignore only desktop
 shell root handles, including watches. Keep unknown openers busy.
 

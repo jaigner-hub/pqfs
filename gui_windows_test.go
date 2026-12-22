@@ -58,7 +58,7 @@ func TestNativePanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	box := filepath.Join(t.TempDir(), "test.pqfs")
+	box := filepath.Join(t.TempDir(), "test with spaces.pqfs")
 	pass := rand.Text()
 	if err := createPortable(box, "", nil, answers(t, pass, pass)); err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func TestNativePanel(t *testing.T) {
 	start := windows.StartupInfo{Desktop: desktopName}
 	start.Cb = uint32(unsafe.Sizeof(start))
 	var proc windows.ProcessInformation
-	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe, box})), nil, nil, false, 0, nil, nil, &start, &proc); err != nil {
+	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe})), nil, nil, false, 0, nil, nil, &start, &proc); err != nil {
 		t.Fatal(err)
 	}
 	windows.CloseHandle(proc.Thread)
@@ -109,6 +109,19 @@ func TestNativePanel(t *testing.T) {
 	}
 	panel := find("pqfs - Encrypted drives")
 
+	var second windows.ProcessInformation
+	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe, box})), nil, nil, false, 0, nil, nil, &start, &second); err != nil {
+		t.Fatal(err)
+	}
+	windows.CloseHandle(second.Thread)
+	defer windows.CloseHandle(second.Process)
+	if state, _ := windows.WaitForSingleObject(second.Process, 5000); state != windows.WAIT_OBJECT_0 {
+		windows.TerminateProcess(second.Process, 1)
+		t.Fatal("second launch did not forward selection")
+	}
+	if controlText(win.GetDlgItem(panel, pathID)) != box {
+		t.Fatal("wrong forwarded path")
+	}
 	result := win.GetDlgItem(panel, resultID)
 	click := func(h win.HWND, id int32) {
 		btn := win.GetDlgItem(h, id)
@@ -128,7 +141,7 @@ func TestNativePanel(t *testing.T) {
 	}
 	click(panel, verifyID)
 	answer()
-	wait("verified", func() bool { return controlText(result) == "Verifying container completed." })
+	wait("verified", func() bool { return controlText(result) == "Container verified." })
 	click(panel, verifyID)
 	click(find("pqfs - Passphrase"), win.IDCANCEL)
 	wait("cancelled", func() bool { return controlText(result) == "Cancelled." })
@@ -148,15 +161,21 @@ func TestNativePanel(t *testing.T) {
 				}
 			}
 		}()
-		wait("mounted", func() bool { return controlText(result) == "Mounting drive completed." })
+		wait("mounted", func() bool { return controlText(result) == "Drive mounted." })
 		drives, err = windowsDrives()
 		if err != nil || len(drives) != 1 || drives[0].Container != box || drives[0].Mode != "read-only" {
 			t.Fatal("wrong mount configuration", err)
 		}
+		if controlText(win.GetDlgItem(panel, detailID)) != box {
+			t.Fatal("wrong selected drive details")
+		}
 		click(panel, unmountID)
 		wait("unmounted", func() bool {
-			return strings.HasPrefix(controlText(result), "Unmounting") && strings.HasSuffix(controlText(result), "completed.")
+			return controlText(result) == drives[0].Drive+" unmounted."
 		})
+	}
+	if win.IsWindowEnabled(win.GetDlgItem(panel, unmountID)) {
+		t.Fatal("unmount enabled after detach")
 	}
 	click(panel, exitID)
 	if state, _ := windows.WaitForSingleObject(proc.Process, 3000); state != windows.WAIT_OBJECT_0 {
@@ -168,4 +187,26 @@ func controlText(h win.HWND) string {
 	var buf [256]uint16
 	win.SendMessage(h, win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
 	return windows.UTF16ToString(buf[:])
+}
+
+func TestTrayMenu(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for n := 0; n <= 2; n++ {
+		menu := newTrayMenu([]driveStatus{{Drive: "X:", Container: "a&b.pqfs", Mode: "read-only"}, {Drive: "Y:", Container: "other.pqfs", Mode: "writable"}}[:n])
+		if menu == 0 {
+			t.Fatal("tray menu creation failed")
+		}
+		defer win.DestroyMenu(menu)
+		count, _, _ := user32.NewProc("GetMenuItemCount").Call(uintptr(menu))
+		if int(count) != 3+n {
+			t.Fatal("incorrect menu size", count)
+		}
+		for i := 0; i < n; i++ {
+			id, _, _ := user32.NewProc("GetMenuItemID").Call(uintptr(menu), uintptr(i+2))
+			if int(id) != firstDriveItem+i {
+				t.Fatal("incorrect drive command", id)
+			}
+		}
+	}
 }

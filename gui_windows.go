@@ -40,6 +40,7 @@ const (
 	hideID
 	exitID
 	aboutID
+	detailID
 	trayMessage     = win.WM_APP + 1
 	dispatchMessage = win.WM_APP + 2
 )
@@ -47,7 +48,7 @@ const tab = win.WS_TABSTOP
 const combo = tab | win.CBS_DROPDOWNLIST | win.WS_VSCROLL
 
 var panelItems = []dialogItem{
-	{"Button", 0, "Passphrase container", 10, 6, 338, 112, win.BS_GROUPBOX},
+	{"Button", 0, "Container and mount options", 10, 6, 338, 112, win.BS_GROUPBOX},
 	{"Static", pathID, "Select a v4 container or create a new one.", 20, 22, 202, 15, win.SS_PATHELLIPSIS | win.SS_NOPREFIX},
 	{"Button", openID, "&Open...", 226, 18, 52, 20, tab},
 	{"Button", createID, "&New...", 284, 18, 54, 20, tab},
@@ -59,14 +60,15 @@ var panelItems = []dialogItem{
 	{"Button", mountID, "&Mount", 20, 86, 83, 21, tab | win.BS_DEFPUSHBUTTON},
 	{"Button", verifyID, "&Verify", 114, 86, 65, 21, tab},
 	{"Button", passwordID, "Change &passphrase...", 186, 86, 104, 21, tab},
-	{"Button", 0, "Mounted drives", 10, 125, 338, 114, win.BS_GROUPBOX},
+	{"Button", 0, "Mounted drives", 10, 125, 338, 131, win.BS_GROUPBOX},
 	{"ListBox", listID, "", 20, 142, 318, 58, tab | win.WS_BORDER | win.WS_VSCROLL | win.LBS_NOINTEGRALHEIGHT | win.LBS_NOTIFY},
-	{"Button", refreshID, "Re&fresh", 20, 208, 62, 20, tab},
-	{"Button", unmountID, "&Unmount selected", 232, 208, 106, 20, tab},
-	{"Static", resultID, "", 13, 246, 332, 19, win.SS_NOPREFIX},
-	{"Button", aboutID, "&About", 12, 268, 53, 20, tab},
-	{"Button", hideID, "&Hide to tray", 190, 268, 78, 20, tab},
-	{"Button", exitID, "E&xit", 276, 268, 70, 20, tab},
+	{"Static", detailID, "", 20, 205, 318, 14, win.SS_PATHELLIPSIS | win.SS_NOPREFIX},
+	{"Button", refreshID, "Re&fresh", 20, 225, 62, 20, tab},
+	{"Button", unmountID, "&Unmount selected", 232, 225, 106, 20, tab},
+	{"Static", resultID, "", 13, 263, 332, 19, win.SS_NOPREFIX},
+	{"Button", aboutID, "&About", 12, 285, 53, 20, tab},
+	{"Button", hideID, "&Hide to tray", 190, 285, 78, 20, tab},
+	{"Button", exitID, "E&xit", 276, 285, 70, 20, tab},
 }
 
 type panel struct {
@@ -95,6 +97,18 @@ func main() {
 }
 
 func runPanel() error {
+	if len(os.Args) == 2 && (os.Args[1] == "--register" || os.Args[1] == "--unregister") {
+		remove := os.Args[1] == "--unregister"
+		if err := registerExplorer(remove); err != nil {
+			return err
+		}
+		message := "Registered .pqfs for this user. If prompted, choose pqfs in Open with."
+		if remove {
+			message = "Removed this copy's .pqfs registration."
+		}
+		win.MessageBox(0, wide(message), wide("pqfs"), win.MB_ICONINFORMATION)
+		return nil
+	}
 	if len(os.Args) > 2 {
 		return errors.New("expected at most one .pqfs path")
 	}
@@ -136,7 +150,7 @@ func runPanel() error {
 	defer listener.Close()
 	app.trayRestart = win.RegisterWindowMessage(wide("TaskbarCreated"))
 	app.listener = listener
-	return showDialog(0, "pqfs - Encrypted drives", 358, 298, panelItems, syscall.NewCallback(panelProc))
+	return showDialog(0, "pqfs - Encrypted drives", 358, 315, panelItems, syscall.NewCallback(panelProc))
 }
 
 func validSelection(path string) bool {
@@ -176,6 +190,7 @@ func (p *panel) listenerStart(listener net.Listener) {
 				}
 				if line != "" {
 					p.selectPath(line)
+					label(p.window, resultID, "Review the mount options, then choose Mount.")
 				}
 				p.show()
 				conn.Write([]byte{1})
@@ -202,7 +217,8 @@ func (p *panel) enable() {
 			enabled = enabled && p.path != ""
 		}
 		if id == unmountID {
-			enabled = enabled && len(p.drives) > 0
+			_, ok := p.selectedDrive()
+			enabled = enabled && ok
 		}
 		win.EnableWindow(win.GetDlgItem(p.window, id), enabled)
 	}
@@ -214,31 +230,50 @@ func (p *panel) show() {
 	p.refresh()
 }
 
+func (p *panel) selectedDrive() (driveStatus, bool) {
+	i := int(win.SendMessage(win.GetDlgItem(p.window, listID), win.LB_GETCURSEL, 0, 0))
+	if i < 0 || i >= len(p.drives) {
+		return driveStatus{}, false
+	}
+	return p.drives[i], true
+}
+
+func (p *panel) updateSelection() {
+	text := "No pqfs drives are mounted."
+	if d, ok := p.selectedDrive(); ok {
+		text = d.Container
+	} else if len(p.drives) > 0 {
+		text = "Select a drive to see its container path."
+	}
+	label(p.window, detailID, text)
+	p.enable()
+}
+
 func (p *panel) refresh() {
 	if p.busy {
 		return
 	}
 	list := win.GetDlgItem(p.window, listID)
-	selected := int(win.SendMessage(list, win.LB_GETCURSEL, 0, 0))
-	var previous int
-	if selected >= 0 && selected < len(p.drives) {
-		previous = p.drives[selected].PID
-	}
+	previous, _ := p.selectedDrive()
 	drives, err := windowsDrives()
 	if err != nil {
+		p.drives = nil
+		win.SendMessage(list, win.LB_RESETCONTENT, 0, 0)
+		p.updateSelection()
+		label(p.window, detailID, "Drive list unavailable.")
 		label(p.window, resultID, err.Error())
 		return
 	}
 	p.drives = drives
 	win.SendMessage(list, win.LB_RESETCONTENT, 0, 0)
 	for i, d := range drives {
-		text := fmt.Sprintf("%s    %s    %s    Idle %s", d.Drive, filepath.Base(d.Container), d.Mode, d.Idle)
+		text := fmt.Sprintf("%s    %s    Idle %s    %s", d.Drive, d.Mode, d.Idle, filepath.Base(d.Container))
 		sendText(list, win.LB_ADDSTRING, text)
-		if previous == d.PID || len(drives) == 1 {
+		if previous.Device == d.Device && previous.PID == d.PID || len(drives) == 1 {
 			win.SendMessage(list, win.LB_SETCURSEL, uintptr(i), 0)
 		}
 	}
-	p.enable()
+	p.updateSelection()
 }
 
 func (p *panel) init() {
@@ -296,12 +331,21 @@ func panelProc(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		default:
 		}
 	case trayMessage:
-		if l == win.WM_LBUTTONUP || l == win.WM_RBUTTONUP {
+		if !win.IsWindowEnabled(hwnd) {
+			return 1
+		}
+		if l == win.WM_RBUTTONUP && !app.busy {
+			app.trayMenu()
+		} else if l == win.WM_LBUTTONUP {
 			app.show()
 		}
 	case win.WM_CLOSE:
 		app.command(hideID)
 	case win.WM_COMMAND:
+		if uint16(w) == listID && w>>16 == win.LBN_SELCHANGE {
+			app.updateSelection()
+			return 1
+		}
 		if w>>16 != 0 {
 			return 0
 		}
@@ -353,10 +397,10 @@ func (p *panel) command(cmd uint16) {
 			label(h, resultID, "Ready to mount or verify.")
 			return
 		}
-		p.start(path, "Creating container", func(prompt promptFunc) error { return createPortable(path, "", nil, prompt) })
+		p.start(path, "Creating container", "Container created.", func(prompt promptFunc) error { return createPortable(path, "", nil, prompt) })
 	case verifyID:
 		path := p.path
-		p.start(path, "Verifying container", func(prompt promptFunc) error {
+		p.start(path, "Verifying container", "Container verified.", func(prompt promptFunc) error {
 			id, err := unlockContainer(path, prompt)
 			if err != nil {
 				return err
@@ -366,7 +410,7 @@ func (p *panel) command(cmd uint16) {
 		})
 	case passwordID:
 		path := p.path
-		p.start(path, "Changing passphrase", func(prompt promptFunc) error { return changePassword(path, prompt) })
+		p.start(path, "Changing passphrase", "Passphrase changed.", func(prompt promptFunc) error { return changePassword(path, prompt) })
 	case mountID:
 		args := []string{}
 		if win.SendMessage(win.GetDlgItem(h, readOnlyID), win.BM_GETCHECK, 0, 0) != 0 {
@@ -381,23 +425,17 @@ func (p *panel) command(cmd uint16) {
 			return
 		}
 		args = append(args, p.path, p.letters[letter])
-		p.start(p.path, "Mounting drive", func(prompt promptFunc) error { return mountWindows(args, prompt) })
+		p.start(p.path, "Mounting drive", "Drive mounted.", func(prompt promptFunc) error { return mountWindows(args, prompt) })
 	case unmountID:
-		i := win.SendMessage(win.GetDlgItem(h, listID), win.LB_GETCURSEL, 0, 0)
-		if i >= uintptr(len(p.drives)) {
-			label(h, resultID, "Select a drive first.")
-			return
+		if d, ok := p.selectedDrive(); ok {
+			p.detach(d)
 		}
-		selected := p.drives[i]
-		p.start("", "Unmounting "+selected.Drive, func(promptFunc) error {
-			return unmountSelected(selected)
-		})
 	}
 }
 
 // Scrypt and container I/O run off the UI thread. Only the GUI thread
 // opens a dialog, and the password is returned via a private Go channel.
-func (p *panel) start(path, action string, job func(promptFunc) error) {
+func (p *panel) start(path, action, success string, job func(promptFunc) error) {
 	p.busy = true
 	p.enable()
 	label(p.window, resultID, action+"...")
@@ -418,7 +456,7 @@ func (p *panel) start(path, action string, job func(promptFunc) error) {
 				if path != "" {
 					p.selectPath(path)
 				}
-				label(p.window, resultID, action+" completed.")
+				label(p.window, resultID, success)
 			} else if errors.Is(err, errCancelled) {
 				label(p.window, resultID, "Cancelled.")
 			} else {
@@ -428,4 +466,78 @@ func (p *panel) start(path, action string, job func(promptFunc) error) {
 			p.refresh()
 		})
 	}()
+}
+
+// Keep the original drive identity across the menu's nested message loop.
+// A drive letter may be reassigned while the menu is open.
+func (p *panel) trayMenu() {
+	p.refresh()
+	drives := append([]driveStatus(nil), p.drives...)
+	menu := newTrayMenu(drives)
+	if menu == 0 {
+		p.show()
+		return
+	}
+	defer win.DestroyMenu(menu)
+	var pos win.POINT
+	if !win.GetCursorPos(&pos) {
+		p.show()
+		return
+	}
+	win.SetForegroundWindow(p.window)
+	choice := win.TrackPopupMenu(menu, win.TPM_RETURNCMD|win.TPM_RIGHTBUTTON, pos.X, pos.Y, 0, p.window, nil)
+	win.PostMessage(p.window, win.WM_NULL, 0, 0)
+	if choice == 0 || p.busy {
+		return
+	}
+	p.show()
+	switch choice {
+	case 2:
+		p.command(openID)
+	case 3:
+		p.command(exitID)
+	default:
+		i := int(choice) - firstDriveItem
+		if i >= 0 && i < len(drives) {
+			d := drives[i]
+			p.detach(d)
+		}
+	}
+}
+
+func (p *panel) detach(d driveStatus) {
+	p.start("", "Unmounting "+d.Drive, d.Drive+" unmounted.", func(promptFunc) error { return unmountSelected(d) })
+}
+
+const firstDriveItem = 10
+
+func newTrayMenu(drives []driveStatus) win.HMENU {
+	menu := win.CreatePopupMenu()
+	if menu == 0 {
+		return 0
+	}
+
+	add := func(id uint32, title string) bool {
+		item := win.MENUITEMINFO{FMask: win.MIIM_ID | win.MIIM_STRING, WID: id, DwTypeData: wide(title)}
+		item.CbSize = uint32(unsafe.Sizeof(item))
+		return win.InsertMenuItem(menu, ^uint32(0), true, &item)
+	}
+	if !add(1, "Show pqfs") || !add(2, "Open container...") {
+		win.DestroyMenu(menu)
+		return 0
+	}
+
+	for i, d := range drives {
+		name := strings.ReplaceAll(filepath.Base(d.Container), "&", "&&")
+		if !add(uint32(firstDriveItem+i), fmt.Sprintf("Unmount %s   %s (%s)", d.Drive, name, d.Mode)) {
+			win.DestroyMenu(menu)
+			return 0
+		}
+	}
+
+	if !add(3, "Exit manager") {
+		win.DestroyMenu(menu)
+		return 0
+	}
+	return menu
 }
