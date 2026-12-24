@@ -182,6 +182,11 @@ the live test. If unavailable, run the other checks and report the skipped test.
 Run `python3 portable_smoke.py` for portable container or passphrase changes. This test uses
 a pseudo-terminal and disposable passwords to exercise both CLI forms.
 
+For v5 capacity or index changes, run `python3 portable_smoke.py --large`
+with at least 3 GiB of free temporary space. It writes 2 GiB through FUSE
+and verifies the digest after a read-only remount. Keep TestFullIndex
+and TestRootUpgrade covering sparse limits and interrupted upgrades.
+
 For live randomized writes and crash recovery, run `python3 stress.py` for
 v2 and `python3 stress.py --incremental` for v3. The harness uses foreground
 mounts so it can kill the correct worker. Run disk-full tests only on the
@@ -209,6 +214,15 @@ isolated tmpfs described in the README. Report unavailable live checks.
   keys with `init KEY CONTAINER` (v2) and `init-log KEY CONTAINER` (v3).
   Migration and manual compaction must leave sources intact and create
   exclusive destinations. `migrate --embed` re-encrypts under a new identity.
+- V5 caps the database and rollback journal at 64 GiB each and individual
+  files at 4 GiB. Preserve revision 0 until either logical file exceeds
+  256 MiB at checkpoint. Revision 1 uses 64-bit sizes and encrypted branch
+  pages. Keep that revision after shrinking. Reject unknown revisions of
+  the selected root without falling back to an older generation.
+- Keep v5 data and decoded leaf caches bounded. Verify live records on
+  reopen. Sync changed pages and indexes before publishing the alternate
+  root. Reuse committed slots only after the new root is durable. Block
+  writes and sync after uncertain publication until reopen.
 - Keep the protected identity in the first v4 page and preserve it across
   compaction. Lock and verify the unmounted container before `passwd`.
   Atomically replace the file without leaving a previous key slot.

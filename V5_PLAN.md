@@ -24,7 +24,7 @@ Windows amd64 and Ubuntu under WSL passed the RAM tests for commit,
 rollback, read-only refusal, short reads, truncation and journal exhaustion.
 Reopening a copy taken at database sync before journal deletion required
 writable recovery and restored the old BLOB length. The normal commit
-retained the new length. The VFS caps each logical file at 256 MiB and
+retained the new length. The in-memory test VFS caps each logical file at 256 MiB and
 records operation names only. It accepts fixed test SQL. The ATTACH and
 extension probes do not establish a sandbox for arbitrary SQL.
 
@@ -54,13 +54,23 @@ Seven record writes (112 KiB) include journal and roots. A direct one-byte
 VFS change beyond the inline region of an 8 MiB fixture wrote three
 records (48 KiB). These measure model output, not physical disk traffic.
 
-Only the VFS data cache is bounded to eight pages. References and slot
-tracking still scale with capacity. SQLite caches, temporary storage and
-transient encryption buffers are separate. The database and journal each
-have a 256 MiB test limit. TestFullIndex exercises the last byte of both
-logical files simultaneously using sparse data, then reopens and verifies
-both. This does not test a fully populated 256 MiB database. Capacity
-and changes across copies remain observable.
+The persistent VFS caps each logical file at 64 GiB. Root revision 0
+uses the original 32-bit lengths and direct leaf references. A checkpoint
+above 256 MiB in either file permanently selects revision 1 for that
+container. Bit 1 of byte 16 identifies this revision, so alpha.9 rejects
+the selected root. Bit 0 still denotes journal presence. Two little-endian
+64-bit lengths follow at byte 17. Branch pages (owner codes 5 and 6)
+each reference up to 352 leaves. Missing leaves represent zero-filled
+ranges. Small files retain the same inline references in both revisions.
+
+The VFS caches eight data pages and one decoded leaf per logical file.
+Leaf addresses scale with logical length and slot tracking scales with
+physical allocation. SQLite memory and transient buffers are separate.
+TestFullIndex exercises both last bytes simultaneously with sparse data.
+Live Linux mounts verified 270 MiB and 2 GiB files across reopen. The
+2 GiB test crosses the first branch boundary. A fully populated 64 GiB
+database remains untested. Capacity and changes across copies remain
+observable.
 
 ### Padded container and worker tests
 

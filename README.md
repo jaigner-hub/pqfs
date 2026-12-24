@@ -2,13 +2,15 @@
 
 An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports offline storage commands and experimental writable and read-only drive mounts. Use disposable data while the format and implementation are under development.
 
-**Alpha.9 creates v5 portable containers by default.** Alpha.8 and earlier cannot open v5. Upgrade both systems before exchanging files. The new SQLite database has a 256 MiB limit including metadata. Use `init --v4 CONTAINER` for legacy compatibility or larger non-sparse volumes.
+**Alpha.10 raises the v5 database limit from 256 MiB to 64 GiB.** SQLite metadata counts toward that limit. Each file can be up to 4 GiB.
+
+**Before growing an existing v5 container**, unmount it, back it up and upgrade every machine that opens it. When the database or rollback journal first exceeds 256 MiB at a checkpoint, pqfs automatically upgrades the index. Alpha.9 cannot open the upgraded container. Alpha.8 and earlier cannot open any v5 container. New containers still default to v5. Use `init --v4 CONTAINER` for legacy compatibility.
 
 [License](#license) - GPL-3.0-only
 
 ## Windows x64 downloads
 
-[Download v0.1.0-alpha.9 on GitHub](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.9).
+[Download v0.1.0-alpha.10 on GitHub](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.10).
 This prerelease is unsigned. Windows SmartScreen may warn when you run it.
 
 - **pqfs-setup-x64.exe** installs the manager and CLI and includes the optional WinFsp installer.
@@ -306,9 +308,13 @@ can give clues about contents. Free space and padding are outside the live
 integrity check. A damaged root can expose an earlier generation. Keep
 backups and use disposable data.
 
-**Capacity:** The database and rollback journal each have a 256 MiB cap.
-Metadata and SQLite overhead reduce usable space. Sparse files may reach
-4 GiB logical size. A mounted drive can report more host free space than
+**Capacity** is 64 GiB each for the SQLite database and rollback journal.
+Metadata and SQLite overhead reduce usable space. Each file can reach
+4 GiB logical size. When either database or journal first exceeds 256 MiB
+at a checkpoint, pqfs automatically upgrades the encrypted v5 index.
+Alpha.9 cannot open the upgraded container, even after it shrinks.
+Back up the container and update every machine before growing it.
+Opening and checking still read all live records. A mounted drive can report more host free space than
 the database can use. Leave space for transactions, password changes and
 compaction. SQLite reuses freed pages. Use `compact SOURCE DEST` to rebuild
 a smaller copy with a fresh data key. Automatic journal compaction and
@@ -352,7 +358,7 @@ Run `go test -race ./...` to check concurrent writes and run the storage tests w
 
 After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE, GNU `timeout` and about 70 MiB of free temporary space for the compaction test. It checks startup, error reporting, mount management and lock enforcement. It kills the daemon after a successful truncate and verifies the file after remounting. It also creates reclaimable v3 data with compaction disabled, then confirms that a normal remount reclaims space on the next commit.
 
-Run `python3 portable_smoke.py` for interactive v5 testing through a pseudo-terminal and FUSE. It exercises hidden prompts, wrong passwords, mounted password-change refusal, compaction, standalone copying and migration. It uses disposable credentials and requires similar temporary space.
+Run `python3 portable_smoke.py` for interactive v5 testing through a pseudo-terminal and FUSE. It exercises hidden prompts, wrong passwords, mounted password-change refusal, compaction, standalone copying and migration. It uses disposable credentials and requires similar temporary space. Run `python3 portable_smoke.py --large` separately with at least 3 GiB of temporary space to write 2 GiB and verify the digest after a read-only remount.
 
 These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
 

@@ -384,3 +384,69 @@ func TestSpillCuts(t *testing.T) {
 		}
 	}
 }
+
+func TestRootUpgrade(t *testing.T) {
+	d := &model{stable: make(map[int64][]byte)}
+	key := scratchKey()
+	v := newVolume()
+	v.store = &store{disk: d, key: key}
+	v.files[mainFile] = &blob{}
+	writeFixture(t, v, []byte{7}, legacyBytes-1)
+	must(t, v.checkpoint())
+	v, err := reopen(d, key)
+	must(t, err)
+	if v.store.wide {
+		t.Fatal("premature upgrade")
+	}
+	// Interrupt the first branch write after the data and leaf.
+	d.cut = d.step + 3
+	writeFixture(t, v, []byte{8}, legacyBytes)
+	if v.checkpoint() == nil || v.checkpoint() != uncertain {
+		t.Fatal("failed upgrade did not block writes")
+	}
+	d.pending = nil
+	v, err = reopen(d, key)
+	must(t, err)
+	if v.store.wide || v.store.sizes[0] != legacyBytes {
+		t.Fatal("lost original root")
+	}
+	writeFixture(t, v, []byte{8}, legacyBytes)
+	writeFixture(t, v, []byte{9}, maxBytes-1)
+	must(t, v.checkpoint())
+	v, err = reopen(d, key)
+	must(t, err)
+	h := handle{volume: v, b: v.files[mainFile], name: mainFile}
+	var b [2]byte
+	_, err = h.ReadAt(b[:], legacyBytes-1)
+	must(t, err)
+	if b != [2]byte{7, 8} || !v.store.wide {
+		t.Fatal("upgrade lost boundary data")
+	}
+	must(t, h.Truncate(legacyBytes))
+	must(t, v.checkpoint())
+	v, err = reopen(d, key)
+	must(t, err)
+	if !v.store.wide {
+		t.Fatal("downgraded after shrink")
+	}
+	h = handle{volume: v, b: v.files[mainFile], name: mainFile}
+	must(t, h.Truncate(maxBytes))
+	must(t, v.checkpoint())
+	v, err = reopen(d, key)
+	must(t, err)
+	h = handle{volume: v, b: v.files[mainFile], name: mainFile}
+	_, err = h.ReadAt(b[:], legacyBytes-1)
+	must(t, err)
+	if b != [2]byte{7, 0} {
+		t.Fatal("stale tail")
+	}
+	_, err = h.ReadAt(b[:], maxBytes-2)
+	must(t, err)
+	if b != [2]byte{} {
+		t.Fatal("stale branch")
+	}
+	d.stable[int64(v.store.branches[0][0].slot)*record][0] ^= 1
+	if _, err := reopen(d, key); err == nil {
+		t.Fatal("accepted damaged branch")
+	}
+}

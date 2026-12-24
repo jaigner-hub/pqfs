@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	mainFile = "volume"
-	journal  = mainFile + "-journal"
-	maxBytes = 256 << 20 // per logical file, database and rollback journal
+	mainFile    = "volume"
+	journal     = mainFile + "-journal"
+	legacyBytes = 256 << 20
+	maxBytes    = 64 << 30 // per logical file, database and rollback journal
 )
 
 type blob struct{ data []byte }
@@ -160,7 +161,7 @@ func (h *handle) resize(size int64) error {
 	if size < 0 {
 		return fs.ErrInvalid
 	}
-	if size > maxBytes {
+	if size > maxBytes || h.store == nil && size > legacyBytes {
 		return vfs.ErrFull
 	}
 	if h.store != nil {

@@ -1,4 +1,6 @@
 """Exercise v5 prompts and real mounts on Linux using disposable data."""
+import argparse
+import hashlib
 import os
 import pty
 import secrets
@@ -106,7 +108,43 @@ def test(root):
     interactive(["check", dest], first)
 
 
+def test_large(root):
+    """Cross both the original size limit and the first index branch."""
+    box, mnt = root / "large.pqfs", root / "mnt"
+    mnt.mkdir()
+    password = secrets.token_hex().encode()
+    interactive(["init", box], password, password)
+    expected = hashlib.sha256()
+    interactive(["mount", box, mnt], password)
+    try:
+        with (mnt / "large").open("wb") as f:
+            for _ in range(2048):
+                block = secrets.token_bytes(1 << 20)
+                expected.update(block)
+                f.write(block)
+            f.flush()
+            os.fsync(f.fileno())
+    finally:
+        run("unmount", mnt)
+    interactive(["mount", "--read-only", box, mnt], password)
+    try:
+        actual = hashlib.sha256()
+        with (mnt / "large").open("rb") as f:
+            while block := f.read(1 << 20):
+                actual.update(block)
+        if actual.digest() != expected.digest():
+            raise RuntimeError("large file changed across remount")
+    finally:
+        run("unmount", mnt)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--large", action="store_true", help="run the 2 GiB test")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        test(Path(directory))
+        if args.large:
+            test_large(Path(directory))
+        else:
+            test(Path(directory))
     print("Portable container smoke test passed")

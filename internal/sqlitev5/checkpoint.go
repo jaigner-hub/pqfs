@@ -36,7 +36,10 @@ type store struct {
 	pages         [2][]ref
 	leaves        [2][]ref
 	sizes         [2]int
-	dirty         [2]map[int]bool
+	wide          bool
+	branches      [2][]ref
+	current       [2]*leafCache
+	changed       [2]map[int]bool
 	cache         []entry
 	free, retired []uint32
 	high          uint32
@@ -80,7 +83,8 @@ func (s *store) write(slot uint32, plain, context []byte) error {
 const inline = 128
 const fanout = 352
 const cacheLimit = 8
-const maxSlots = 2 + 2*(limit+2*((limit/2+fanout-1)/fanout))
+const maxBranches = (maxLeaves + fanout - 1) / fanout
+const maxSlots = 2 + 2*(limit+2*(maxLeaves+maxBranches))
 
 type entry struct {
 	file, index int
@@ -134,13 +138,85 @@ func (s *store) load(r ref, file, index int) ([]byte, error) {
 	return data, nil
 }
 
-func (s *store) mark(f, i int) {
-	if s.dirty[f] == nil {
-		s.dirty[f] = make(map[int]bool)
+// Keep one decoded leaf per logical file. Eviction spills to a fresh
+// slot, just like a data page. Only a synced root publishes the spill.
+type leafCache struct {
+	index int
+	refs  [fanout]ref
+	dirty bool
+}
+
+func unpack(b []byte) ref {
+	return ref{order.Uint32(b), order.Uint64(b[4:]), [32]byte(b[12:refSize])}
+}
+
+func (s *store) replaceIndex(f, i int, dst *ref, refs []ref) error {
+	buf := make([]byte, 0, payload)
+	for _, r := range refs {
+		buf = encode(buf, r)
 	}
-	if i >= inline {
-		s.dirty[f][(i-inline)/fanout] = true
+	buf = buf[:payload]
+	r, err := s.put(f, i+1, buf, sha256.Sum256(buf))
+	if err != nil {
+		s.failed = true
+		return err
 	}
+	s.release(*dst)
+	*dst = r
+	return nil
+}
+
+func (s *store) touch(f, i int) {
+	if s.changed[f] == nil {
+		s.changed[f] = make(map[int]bool)
+	}
+	s.changed[f][i/fanout] = true
+}
+
+func (s *store) spill(f int) error {
+	l := s.current[f]
+	if l == nil || !l.dirty {
+		return nil
+	}
+	if err := s.replaceIndex(f+3, l.index, &s.leaves[f][l.index], l.refs[:]); err != nil {
+		return err
+	}
+	s.touch(f, l.index)
+	l.dirty = false
+	return nil
+}
+
+func (s *store) leaf(f, i int) (*leafCache, error) {
+	if l := s.current[f]; l != nil && l.index == i {
+		return l, nil
+	}
+	if err := s.spill(f); err != nil {
+		return nil, err
+	}
+	l := &leafCache{index: i}
+	if r := s.leaves[f][i]; r.slot != 0 {
+		b, err := s.load(r, f+3, i+1)
+		if err != nil {
+			s.failed = true
+			return nil, err
+		}
+		for j := range l.refs {
+			l.refs[j] = unpack(b[j*refSize:])
+		}
+	}
+	s.current[f] = l
+	return l, nil
+}
+
+func (s *store) reference(f, i int) (*ref, error) {
+	if i < inline {
+		return &s.pages[f][i], nil
+	}
+	l, err := s.leaf(f, (i-inline)/fanout)
+	if err != nil {
+		return nil, err
+	}
+	return &l.refs[(i-inline)%fanout], nil
 }
 
 func (s *store) flush(e *entry) error {
@@ -148,7 +224,10 @@ func (s *store) flush(e *entry) error {
 		return nil
 	}
 	f, i := e.file, e.index
-	old := s.pages[f][i]
+	old, err := s.reference(f, i)
+	if err != nil {
+		return err
+	}
 	hash := sha256.Sum256(e.data)
 	s.hashed++
 	if old.hash != hash {
@@ -157,9 +236,11 @@ func (s *store) flush(e *entry) error {
 			s.failed = true
 			return err
 		}
-		s.release(old)
-		s.pages[f][i] = r
-		s.mark(f, i)
+		s.release(*old)
+		*old = r
+		if i >= inline {
+			s.current[f].dirty = true
+		}
 	}
 	e.dirty = false
 	return nil
@@ -182,7 +263,11 @@ func (s *store) page(f, i int) (*entry, error) {
 		copy(s.cache, s.cache[1:])
 		s.cache = s.cache[:cacheLimit-1]
 	}
-	data, err := s.load(s.pages[f][i], f, i)
+	r, err := s.reference(f, i)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.load(*r, f, i)
 	if err != nil {
 		s.failed = true
 		return nil, err
@@ -206,15 +291,43 @@ func (s *store) resize(f, size int) error {
 			s.cache = append(s.cache[:i], s.cache[i+1:]...)
 		}
 	}
-	for len(s.pages[f]) > n {
-		i := len(s.pages[f]) - 1
-		s.release(s.pages[f][i])
-		s.pages[f] = s.pages[f][:i]
-		s.mark(f, i)
+	if size < s.sizes[f] {
+		for i := len(s.leaves[f]) - 1; i >= 0; i-- {
+			start := max(0, n-inline-i*fanout)
+			if start >= fanout {
+				break
+			}
+			if s.leaves[f][i].slot != 0 || s.current[f] != nil && s.current[f].index == i {
+				l, err := s.leaf(f, i)
+				if err != nil {
+					return err
+				}
+				for _, r := range l.refs[start:] {
+					s.release(r)
+				}
+				clear(l.refs[start:])
+				l.dirty = true
+				if start == 0 {
+					s.current[f] = nil
+				}
+			}
+			if start == 0 {
+				s.release(s.leaves[f][i])
+				s.leaves[f] = s.leaves[f][:i]
+				s.touch(f, i)
+			}
+		}
+		for len(s.pages[f]) > n {
+			i := len(s.pages[f]) - 1
+			s.release(s.pages[f][i])
+			s.pages[f] = s.pages[f][:i]
+		}
 	}
-	for len(s.pages[f]) < n {
-		s.mark(f, len(s.pages[f]))
+	for len(s.pages[f]) < min(n, inline) {
 		s.pages[f] = append(s.pages[f], ref{})
+	}
+	for len(s.leaves[f]) < leafCount(n) {
+		s.leaves[f] = append(s.leaves[f], ref{})
 	}
 	s.sizes[f] = size
 	return nil
@@ -248,7 +361,7 @@ const refSize = 44
 
 // Both logical files must fit in a single authenticated root even at capacity.
 const maxLeaves = (limit/2 - inline + fanout - 1) / fanout
-const _ uint = payload - 17 - 2*(inline+maxLeaves)*refSize
+const _ uint = payload - 33 - 2*(inline+maxBranches)*refSize
 const _ uint = payload - fanout*refSize
 
 func encode(buf []byte, r ref) []byte {
@@ -257,35 +370,43 @@ func encode(buf []byte, r ref) []byte {
 	return append(buf, r.hash[:]...)
 }
 
-// Keep the first 128 references of each file inline. Later groups use
-// independently replaceable leaves.
+func leafCount(n int) int { return (max(0, n-inline) + fanout - 1) / fanout }
+
 func (s *store) index(f int) error {
-	n := (max(0, len(s.pages[f])-inline) + fanout - 1) / fanout
-	for len(s.leaves[f]) > n {
-		i := len(s.leaves[f]) - 1
-		s.release(s.leaves[f][i])
-		s.leaves[f] = s.leaves[f][:i]
+	if err := s.spill(f); err != nil {
+		return err
 	}
-	for len(s.leaves[f]) < n {
-		s.leaves[f] = append(s.leaves[f], ref{})
+	defer clear(s.changed[f])
+	if !s.wide {
+		// Original readers require an authenticated leaf even for holes.
+		for i, r := range s.leaves[f] {
+			if r.slot == 0 {
+				if err := s.replaceIndex(f+3, i, &s.leaves[f][i], nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
-	for i := 0; i < n; i++ {
-		if !s.dirty[f][i] {
+	n := (len(s.leaves[f]) + fanout - 1) / fanout
+	for len(s.branches[f]) > n {
+		i := len(s.branches[f]) - 1
+		s.release(s.branches[f][i])
+		s.branches[f] = s.branches[f][:i]
+	}
+	for len(s.branches[f]) < n {
+		s.touch(f, len(s.branches[f])*fanout)
+		s.branches[f] = append(s.branches[f], ref{})
+	}
+	for i := range s.changed[f] {
+		if i >= n {
 			continue
 		}
-		buf := make([]byte, 0, payload)
-		for _, r := range s.pages[f][inline+i*fanout : min(inline+(i+1)*fanout, len(s.pages[f]))] {
-			buf = encode(buf, r)
-		}
-		buf = buf[:payload]
-		r, err := s.put(f+3, i+1, buf, sha256.Sum256(buf))
-		if err != nil {
+		group := s.leaves[f][i*fanout : min((i+1)*fanout, len(s.leaves[f]))]
+		if err := s.replaceIndex(f+5, i, &s.branches[f][i], group); err != nil {
 			return err
 		}
-		s.release(s.leaves[f][i])
-		s.leaves[f][i] = r
 	}
-	clear(s.dirty[f])
 	return nil
 }
 
@@ -312,15 +433,32 @@ func (v *volume) checkpoint() error {
 	if v.files[journal] != nil {
 		root[16] = 1
 	}
+	// Root revision 1 sets bit 1 so legacy readers reject the latest
+	// generation. Keep this revision even after shrinking.
+	if max(s.sizes[0], s.sizes[1]) > legacyBytes {
+		s.wide = true
+	}
+	if s.wide {
+		root[16] |= 2
+		for _, size := range s.sizes {
+			root = order.AppendUint64(root, uint64(size))
+		}
+	}
 	for f := range names {
-		order.PutUint32(root[8+4*f:], uint32(s.sizes[f]))
+		if !s.wide {
+			order.PutUint32(root[8+4*f:], uint32(s.sizes[f]))
+		}
 		if err := s.index(f); err != nil {
 			return err
 		}
 		for _, r := range s.pages[f][:min(inline, len(s.pages[f]))] {
 			root = encode(root, r)
 		}
-		for _, r := range s.leaves[f] {
+		top := s.leaves[f]
+		if s.wide {
+			top = s.branches[f]
+		}
+		for _, r := range top {
 			root = encode(root, r)
 		}
 	}
@@ -365,76 +503,118 @@ func reopen(d medium, key cipher.AEAD) (*volume, error) {
 			s.generation = gen
 		}
 	}
-	if root == nil || root[16] > 1 {
+	if root == nil || root[16] > 3 {
 		return nil, fs.ErrInvalid
 	}
 	v := newVolume()
 	v.store = s
-	var used [maxSlots]bool
+	used := make([]uint64, 1)
 	decode := func(buf []byte) (ref, error) {
-		r := ref{order.Uint32(buf), order.Uint64(buf[4:]), [32]byte(buf[12:refSize])}
+		r := unpack(buf)
 		if r == (ref{}) {
 			return r, nil
 		}
-		if r.slot < 2 || r.slot >= maxSlots || used[r.slot] || r.version == 0 || r.version > s.generation {
+		if r.slot < 2 || r.slot >= maxSlots || r.version == 0 || r.version > s.generation {
 			return ref{}, fs.ErrInvalid
 		}
-		used[r.slot] = true
+		word, bit := r.slot/64, uint64(1)<<(r.slot%64)
+		for len(used) <= int(word) {
+			used = append(used, 0)
+		}
+		if used[word]&bit != 0 {
+			return ref{}, fs.ErrInvalid
+		}
+		used[word] |= bit
 		s.high = max(s.high, r.slot+1)
 		return r, nil
 	}
+	s.wide = root[16]&2 != 0
 	refs := root[17:]
+	if s.wide {
+		refs = root[33:]
+	}
 	for f, name := range names {
-		size := int(order.Uint32(root[8+4*f:]))
-		if size < 0 || size > maxBytes {
+		size := uint64(order.Uint32(root[8+4*f:]))
+		if s.wide {
+			size = order.Uint64(root[17+8*f:])
+		} else if size > legacyBytes {
 			return nil, fs.ErrInvalid
 		}
-		if f == 1 && root[16] == 0 {
+		if size > maxBytes {
+			return nil, fs.ErrInvalid
+		}
+		if f == 1 && root[16]&1 == 0 {
 			if size != 0 {
 				return nil, fs.ErrInvalid
 			}
 			continue
 		}
-		s.sizes[f] = size
+		s.sizes[f] = int(size)
 		v.files[name] = &blob{}
-		n := (size + payload - 1) / payload
-		for i, start := 0, 0; start < n; i++ {
-			end := min(n, start+fanout)
-			buf := refs
-			if i == 0 {
-				end = min(n, inline)
-				refs = refs[end*refSize:]
-			} else {
-				leaf, err := decode(refs)
-				if err != nil || leaf.slot == 0 {
+		n := (int(size) + payload - 1) / payload
+		verify := func(b []byte, i int) (ref, error) {
+			r, err := decode(b)
+			if err == nil && r.slot != 0 {
+				_, err = s.load(r, f, i)
+			}
+			return r, err
+		}
+		for i := 0; i < min(n, inline); i++ {
+			r, err := verify(refs, i)
+			if err != nil {
+				return nil, err
+			}
+			s.pages[f] = append(s.pages[f], r)
+			refs = refs[refSize:]
+		}
+		var group []byte
+		for i := 0; i < leafCount(n); i++ {
+			if s.wide && i%fanout == 0 {
+				branch, err := decode(refs)
+				if err != nil || branch.slot == 0 {
 					return nil, fs.ErrInvalid
 				}
 				refs = refs[refSize:]
-				s.leaves[f] = append(s.leaves[f], leaf)
-				buf, err = s.load(leaf, f+3, i)
+				s.branches[f] = append(s.branches[f], branch)
+				group, err = s.load(branch, f+5, i/fanout+1)
 				if err != nil {
 					return nil, err
 				}
 			}
-			for j := start; j < end; j++ {
-				r, err := decode(buf)
-				if err != nil {
-					return nil, err
-				}
-				buf = buf[refSize:]
-				// Verify live pages on open, retaining only their references.
-				if r.slot != 0 {
-					if _, err = s.load(r, f, j); err != nil {
-						return nil, err
+			b := refs
+			if s.wide {
+				b = group
+				group = group[refSize:]
+			} else {
+				refs = refs[refSize:]
+			}
+			leaf, err := decode(b)
+			if err != nil || !s.wide && leaf.slot == 0 {
+				return nil, fs.ErrInvalid
+			}
+			s.leaves[f] = append(s.leaves[f], leaf)
+			if leaf.slot == 0 {
+				continue
+			}
+			data, err := s.load(leaf, f+3, i+1)
+			if err != nil {
+				return nil, err
+			}
+			start := inline + i*fanout
+			for j := 0; j < fanout; j++ {
+				b := data[j*refSize:]
+				if start+j >= n {
+					if unpack(b) != (ref{}) {
+						return nil, fs.ErrInvalid
 					}
+				} else if _, err := verify(b, start+j); err != nil {
+					return nil, err
 				}
-				s.pages[f] = append(s.pages[f], r)
 			}
-			start = end
 		}
 	}
 	for i := uint32(2); i < s.high; i++ {
-		if !used[i] {
+		if used[i/64]&(1<<(i%64)) == 0 {
 			s.free = append(s.free, i)
 		}
 	}

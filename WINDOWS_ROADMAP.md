@@ -178,7 +178,10 @@ Use matching binaries and exit older tray managers before opening v5 files.
 The [SQLite engine](internal/sqlitev5) uses modernc.org/sqlite v1.64.0
 with CGO disabled. Both mount adapters share the verified namespace,
 locking and mutation paths. Encrypted SQLite pages and the rollback journal
-share one file. Database and journal capacity are each limited to 256 MiB.
+share one file. Database and journal capacity are each limited to 64 GiB.
+The shared v5 engine upgrades the encrypted root when either exceeds
+256 MiB at a checkpoint. Upgrade all readers before crossing that boundary.
+Alpha.9 rejects upgraded roots. Individual files retain the 4 GiB limit.
 The 16 KiB BLOB default follows the [storage benchmarks](V5_PLAN.md).
 Check, info, compaction and password changes require unmounted v5 files.
 Manual compaction rebuilds linked data using the same protected identity.
