@@ -30,6 +30,9 @@ packaging binaries or bundling WinFsp.
 - `journal.go` handles v3 and v4 commits, recovery and compaction.
   `portable.go` handles the v4 key envelope, embedded-key migration,
   passphrase replacement and the shared mount lock.
+- `v5.go` connects the shared mount adapters and CLI to `internal/sqlitev5`.
+  Keep the database and rollback journal inside the encrypted container.
+  See `V5_PLAN.md` for the page layout, size limits and test workloads.
 - `mutation.go` and `chunks.go` implement file operations and rollback without
   a mount. Keep the Linux go-fuse adapter in `fs.go`. Only Linux builds include
   `background.go`, `management.go`, `mount.go` and `fs.go`.
@@ -40,13 +43,13 @@ packaging binaries or bundling WinFsp.
   Keep WinFsp loading behind explicit mount
   requests. `mount_disabled_windows.go` keeps other builds storage-only.
 - `gui_windows.go` owns the manager, tray, single-instance activation,
-  Explorer launch and v4 actions. `dialogs_windows.go` provides native
+  Explorer launch and v4/v5 actions. `dialogs_windows.go` provides native
   dialogs. `association_windows.go` manages per-user Explorer registration.
   `internal/guiassets` holds the manifest and icon.
 - `build.ps1` builds the CLI and optional GUI. `package.ps1` verifies
   WinFsp and stages notices for `pqfs.iss`. `installer_smoke.ps1` exercises
   a disposable installer build.
-- `files_linux.go` and `files_windows.go` handle private creation, locking,
+- `internal/hostfile/files_linux.go` and `internal/hostfile/files_windows.go` handle private creation, locking,
   replacement handles and publication. The corresponding `prompt_*.go`
   files handle controlling terminals and consoles.
 - Go tests cover the storage formats, recovery, management and benchmarks
@@ -77,12 +80,12 @@ The smoke test uses Python 3.10+ and an isolated hidden console. It checks
 Unicode input, echo restoration, failed and successful password changes,
 verification and info. For interchange testing, also build `./pqfs` from
 this checkout in WSL Ubuntu and run `python windows_smoke.py --wsl` in
-PowerShell. This exchanges v2, v3 and v4 containers sequentially. Never
+PowerShell. This exchanges v2, v3 and v5 containers sequentially. Never
 rely on Windows locks and WSL flock coordinating concurrent access.
 
 For live Windows tests, use the x64 pure-Go build, WinFsp 2.2 and a free
 drive letter. The Go test mounts a populated v2 volume and checks mapped-file cleanup and final release. The console test
-mounts disposable v4 data, checks locking, exercises writable operations,
+mounts disposable v5 data, checks locking, exercises writable operations,
 remounts read-only and kills its own foreground worker after fsync to test
 recovery. It also checks background readiness, startup errors, status,
 busy refusal, manual unmount and idle unmount. Use explicit `--foreground`
@@ -176,7 +179,7 @@ of free temporary space. On WSL2 the sandbox may hide the
 device even when the host supports FUSE. Use an authorized host session for
 the live test. If unavailable, run the other checks and report the skipped test.
 
-Run `python3 portable_smoke.py` for v4 or passphrase changes. This test uses
+Run `python3 portable_smoke.py` for portable container or passphrase changes. This test uses
 a pseudo-terminal and disposable passwords to exercise both CLI forms.
 
 For live randomized writes and crash recovery, run `python3 stress.py` for
@@ -199,9 +202,10 @@ isolated tmpfs described in the README. Report unavailable live checks.
 - Read each authenticated stream through EOF before using its plaintext.
   Reject unknown versions, invalid trees and oversized data. The 32 MiB
   serialized JSON limit includes base64 file data in v1 and applies to the
-  index in v2 through v4. Chunked formats use 256 KiB chunks and a 4 GiB file
+  index in v2 through v4. V2 through v4 use 256 KiB chunks and a 4 GiB file
   limit. Null `children` denotes a file and an empty object denotes a directory.
-- `init CONTAINER` creates v4 with a mandatory passphrase. Preserve separate
+- `init CONTAINER` creates v5 with a mandatory passphrase. Keep legacy creation
+  via `init --v4 CONTAINER`. Preserve separate
   keys with `init KEY CONTAINER` (v2) and `init-log KEY CONTAINER` (v3).
   Migration and manual compaction must leave sources intact and create
   exclusive destinations. `migrate --embed` re-encrypts under a new identity.

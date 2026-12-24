@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"filippo.io/age"
+	"pqfs/internal/sqlitev5"
 )
 
 const maxKeySize = 16 << 10
@@ -140,7 +141,7 @@ func changePassword(path string, prompt promptFunc) error {
 	if _, err := f.ReadAt(prefix[:], 0); err != nil {
 		return err
 	}
-	if string(prefix[:]) == portableMagic {
+	if string(prefix[:]) == portableMagic || string(prefix[:]) == sqlitev5.Magic {
 		return changeContainerPassword(path, f, prompt)
 	}
 	id, err := unlockKey(path, prompt)

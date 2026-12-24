@@ -11,7 +11,7 @@ import (
 	"filippo.io/age"
 )
 
-var usage = errors.New("usage: pqfs init [KEY] CONTAINER | pqfs init-log KEY CONTAINER | pqfs keygen [--passphrase] KEY | pqfs passwd KEY_OR_CONTAINER | pqfs check [KEY] CONTAINER | pqfs info [KEY] CONTAINER | pqfs compact [KEY] SOURCE DEST | pqfs migrate [--embed] KEY SOURCE DEST" + mountCommands)
+var usage = errors.New("usage: pqfs init [--v4 | KEY] CONTAINER | pqfs init-log KEY CONTAINER | pqfs keygen [--passphrase] KEY | pqfs passwd KEY_OR_CONTAINER | pqfs check [KEY] CONTAINER | pqfs info [KEY] CONTAINER | pqfs compact [KEY] SOURCE DEST | pqfs migrate [--embed] KEY SOURCE DEST" + mountCommands)
 
 func cliMain() {
 	log.SetFlags(0)
@@ -44,15 +44,21 @@ func run(a []string) error {
 		}
 		return atomicFile(a[1], true, func(w io.Writer) error { _, err := fmt.Fprintln(w, id.String()); return err })
 	}
+	if len(a) >= 2 && a[0] == "init" && a[1] == "--v4" {
+		if len(a) != 3 {
+			return usage
+		}
+		return createPortable(a[2], "", nil, promptPassword)
+	}
 	if len(a) == 2 && a[0] == "init" {
-		return createPortable(a[1], "", nil, promptPassword)
+		return createV5(a[1], "", nil, promptPassword)
 	}
 	if len(a) == 5 && a[0] == "migrate" && a[1] == "--embed" {
 		id, err := readKey(a[2])
 		if err != nil {
 			return err
 		}
-		return createPortable(a[4], a[3], id, promptPassword)
+		return createV5(a[4], a[3], id, promptPassword)
 	}
 	if len(a) < 2 {
 		return usage

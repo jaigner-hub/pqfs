@@ -6,12 +6,14 @@ import (
 	"io"
 
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"pqfs/internal/hostfile"
+	"pqfs/internal/sqlitev5"
 
 	"filippo.io/age"
 )
@@ -36,6 +38,9 @@ type snapshot struct {
 }
 
 type volume struct {
+	v5       *sqlitev5.Session
+	backing  *os.File
+	dbBytes  int64
 	envelope []byte // v4 encrypted identity only
 	sync.Mutex
 	id           *age.HybridIdentity
@@ -93,6 +98,20 @@ func loadFile(path string, f *os.File, id *age.HybridIdentity) (*volume, error) 
 	if _, err := f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
+	if string(prefix[:]) == sqlitev5.Magic {
+		lock, err := lockContainer(path)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		v, err := loadV5(path, f, id, true)
+		if err != nil {
+			return nil, err
+		}
+		err = v.v5.Close()
+		v.v5 = nil
+		return v, err
+	}
 	if string(prefix[:]) == logMagic || string(prefix[:]) == portableMagic {
 		return loadLog(path, f, id)
 	}
@@ -123,23 +142,7 @@ func atomicFile(path string, create bool, write func(io.Writer) error) error {
 }
 
 func atomicContainer(path string, create bool, write func(*os.File) error) error {
-	dir := filepath.Dir(path)
-	f, err := privateTemp(dir)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = write(f)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return publish(f.Name(), path, create)
+	return hostfile.AtomicContainer(path, create, write)
 }
 
 func (v *volume) save(create bool) error {

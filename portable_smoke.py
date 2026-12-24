@@ -1,4 +1,4 @@
-"""Exercise v4 prompts and real mounts on Linux using disposable data."""
+"""Exercise v5 prompts and real mounts on Linux using disposable data."""
 import os
 import pty
 import secrets
@@ -68,16 +68,17 @@ def test(root):
         (mnt / "note").write_bytes(data)
         padding = mnt / "padding"
         padding.touch()
+        capacity = box.stat().st_size
         os.truncate(padding, 64 << 20)
         padding.unlink()
-        if box.stat().st_size > 1 << 20 or (mnt / "note").read_bytes() != data:
-            raise RuntimeError("automatic compaction failed")
+        if box.stat().st_size > capacity + (1 << 20) or (mnt / "note").read_bytes() != data:
+            raise RuntimeError("sparse file or data verification failed")
     finally:
         run("unmount", mnt)
     interactive(["passwd", box], first, second, second)
     interactive(["check", box], first, success=False)
     interactive(["check", box], second)
-    if b"Format: v4" not in interactive(["info", box], second):
+    if b"Format: v5" not in interactive(["info", box], second):
         raise RuntimeError("wrong format")
     interactive(["compact", box, packed], second)
     copy = root / "copy"

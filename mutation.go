@@ -63,6 +63,13 @@ func (n *fileNode) writeLocked(data []byte, off int64) (uint32, syscall.Errno) {
 		if len(data) == 0 {
 			return 0, 0
 		}
+		if n.v.v5 != nil {
+			if err := n.v.v5Error(n.v.v5.Write(int64(n.e.ino), data, off)); err != 0 {
+				return 0, err
+			}
+			n.e.Size = max(n.e.Size, off+int64(len(data)))
+			return uint32(len(data)), 0
+		}
 		if err := n.update(max(n.e.Size, off+int64(len(data))), off, data); err != 0 {
 			return 0, err
 		}
@@ -103,12 +110,25 @@ func (n *fileNode) addLocked(name string, dir bool) (*entry, syscall.Errno) {
 	if n.e.Children[name] != nil {
 		return nil, syscall.EEXIST
 	}
-	n.v.last++
-	e := &entry{ino: n.v.last}
+	var ino uint64
+	if n.v.v5 != nil {
+		id, err := n.v.v5.Add(int64(n.e.ino), name, dir)
+		if errno := n.v.v5Error(err); errno != 0 {
+			return nil, errno
+		}
+		ino = uint64(id)
+	} else {
+		n.v.last++
+		ino = n.v.last
+	}
+	e := &entry{ino: ino}
 	if dir {
 		e.Children = make(map[string]*entry)
 	}
 	n.e.Children[name] = e
+	if n.v.v5 != nil {
+		return e, 0
+	}
 	if err := n.v.commit(func() { delete(n.e.Children, name) }); err != 0 {
 		return nil, err
 	}
@@ -137,6 +157,13 @@ func (n *fileNode) removeLocked(name string, dir bool) syscall.Errno {
 	}
 	if len(e.Children) > 0 {
 		return syscall.ENOTEMPTY
+	}
+	if n.v.v5 != nil {
+		err := n.v.detachV5(e, func() error { return n.v.v5.Remove(int64(n.e.ino), name, dir) })
+		if err == 0 {
+			delete(n.e.Children, name)
+		}
+		return err
 	}
 	if n.detach(e) != nil {
 		return syscall.EIO
@@ -201,6 +228,14 @@ func (n *fileNode) renameLocked(name string, p *fileNode, dest string, noReplace
 			return syscall.ENOTEMPTY
 		}
 	}
+	if n.v.v5 != nil {
+		err := n.v.detachV5(old, func() error { return n.v.v5.Rename(int64(n.e.ino), name, int64(p.e.ino), dest, noReplace) })
+		if err == 0 {
+			delete(n.e.Children, name)
+			p.e.Children[dest] = src
+		}
+		return err
+	}
 	if n.detach(old) != nil {
 		return syscall.EIO
 	}
@@ -230,6 +265,10 @@ func (n *fileNode) readLocked(buf []byte, off int64) (int, syscall.Errno) {
 	if off < 0 {
 		return 0, syscall.EINVAL
 	}
+	if n.v.v5 != nil {
+		count, err := n.v.v5.Read(int64(n.e.ino), buf, off)
+		return count, n.v.v5Error(err)
+	}
 	if n.v.tree.Version >= 2 {
 		count, err := n.readChunks(buf, off)
 		if err != nil {
@@ -252,6 +291,13 @@ func (n *fileNode) truncateLocked(size uint64) syscall.Errno {
 	if n.v.tree.Version >= 2 {
 		if size > maxFileSize {
 			return syscall.EFBIG
+		}
+		if n.v.v5 != nil {
+			err := n.v.v5Error(n.v.v5.Truncate(int64(n.e.ino), int64(size)))
+			if err == 0 {
+				n.e.Size = int64(size)
+			}
+			return err
 		}
 		if err := n.update(int64(size), 0, nil); err != 0 {
 			return err

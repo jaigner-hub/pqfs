@@ -7,8 +7,8 @@ UsePreviousAppDir=no
 AppId=pqfs.x64
 #endif
 AppName=pqfs
-AppVersion=0.1.0-alpha.8
-VersionInfoVersion=0.1.0.8
+AppVersion=0.1.0-alpha.9
+VersionInfoVersion=0.1.0.9
 UsePreviousTasks=no
 DefaultDirName={localappdata}\Programs\pqfs
 PrivilegesRequired=lowest

@@ -105,10 +105,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 func (n *node) Release(ctx context.Context, h fs.FileHandle) syscall.Errno {
 	n.v.Lock()
 	defer n.v.finishRequest()
-	n.e.opens--
-	if n.e.opens == 0 {
-		n.e.unpin()
-	}
+	n.v.release(n.e)
 	return 0
 }
 

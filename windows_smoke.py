@@ -227,7 +227,7 @@ def mount_test(box, password):
     modified = b"done" + modified[4:]
     win(["mount", "--foreground", "--read-only", box, drive], password, mounted=verify)
     background_test(box, password, saved, modified, drive)
-    print("Windows v4 foreground mount and crash recovery passed")
+    print("Windows v5 foreground mount and crash recovery passed")
 
 
 def background_test(box, password, saved, modified, drive):
@@ -246,7 +246,7 @@ def background_test(box, password, saved, modified, drive):
 
     root = Path(drive + "/")
     damaged = box.with_suffix(".damaged")
-    damaged.write_bytes(box.read_bytes()[:4096])
+    damaged.write_bytes(box.read_bytes()[:16384])  # intact v5 envelope, missing roots
     _, error = win(["mount", damaged, drive], password, success=False)
     assert b"mount failed" in error and not listed()
     assert not root.exists()

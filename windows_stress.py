@@ -153,7 +153,8 @@ def sharing(vol, model, rng):
     vol.exercise(work)
 
 
-def crashes(vol, model, rng, rounds, packed):
+def crashes(vol, model, rng, rounds, version):
+    packed = version == 2
     def work(root):
         model["record"] = rng.randbytes(4096)
         (root / "record").write_bytes(model["record"])
@@ -186,10 +187,18 @@ def crashes(vol, model, rng, rounds, packed):
                     ThreadPoolExecutor(1) as pool,
                 ):
                     previous = 0 if packed else source.seek(0, 2)
+                    if version == 5:
+                        # A transaction can reuse allocated slots without growing.
+                        source.seek(16384)
+                        roots = source.read(32768)
                     pending = pool.submit(record.write, new)
                     while not pending.done() and time.monotonic() < deadline:
                         if packed:
                             if not set(vol.box.parent.glob(".pqfs-*")) - stale:
+                                continue
+                        elif version == 5:
+                            source.seek(16384)
+                            if source.read(32768) == roots:
                                 continue
                         elif source.seek(0, 2) <= previous:
                             continue
@@ -223,6 +232,9 @@ def crashes(vol, model, rng, rounds, packed):
                 model["record"] = new
             verify(root, model)
 
+        if version == 5:
+            # A hot SQLite rollback journal requires writable recovery.
+            vol.exercise(recovered)
         vol.exercise(recovered, "--read-only")
 
 
@@ -232,18 +244,18 @@ def run(win, root, password, linux=None):
     drive = next(chr(65 + i) + ":" for i in range(4, 26) if not mask & (1 << i))
     key = root / "stress.key"
     win(["keygen", "--passphrase", key], password, password)
-    for version in (2, 3, 4):
+    for version in (2, 3, 4, 5):
         rng = random.Random(42)
         box = root / f"stress{version}.pqfs"
-        args = [box] if version == 4 else [key, box]
+        args = [box] if version >= 4 else [key, box]
         win(
-            ["init-log" if version == 3 else "init", *args],
-            *([password] * (2 if version == 4 else 1)),
+            ["init-log" if version == 3 else "init", *(["--v4"] if version == 4 else []), *args],
+            *([password] * (2 if version >= 4 else 1)),
         )
         vol = Volume(win, password, args, drive)
         model = randomized(vol, rng, 300)
         sharing(vol, model, rng)
-        crashes(vol, model, rng, 3, version == 2)
+        crashes(vol, model, rng, 3, version)
         win(["check", *args], password)
         if linux:
             linux(["check", *[p.as_posix() for p in args]], password)

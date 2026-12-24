@@ -42,7 +42,7 @@ func newWindowsView(v *volume, readOnly, noCompact bool) (*windowsView, error) {
 		return nil, err
 	}
 	v.readOnly = readOnly
-	v.autoCompact = !readOnly && !noCompact && v.tree.Version >= 3
+	v.autoCompact = !readOnly && !noCompact && v.tree.Version >= 3 && v.tree.Version <= 4
 	// WinFsp's FUSE layer does not set ReadOnlyVolume. Restrict kernel
 	// access through a per-file DACL as well as denying mutations below.
 	rights := "FRFWSD"
@@ -240,10 +240,7 @@ func (fs *windowsView) releaseLocked(fh uint64) {
 		return
 	}
 	delete(fs.handles, fh)
-	e.opens--
-	if e.opens == 0 {
-		e.unpin()
-	}
+	fs.v.release(e)
 }
 
 func (fs *windowsView) Release(_ string, fh uint64) int {

@@ -168,6 +168,29 @@ refresh and coordinated shutdown with an unmount-all option.
   Validate every export path and collision before writing. Stream data
   directly to the requested destination without plaintext staging.
 
+## V5 portable storage
+
+The CLI and manager now create v5 by default. Embedded-key migrations
+also produce v5. The CLI supports explicit legacy creation with init --v4.
+Older formats remain readable and writable. Alpha.8 cannot open v5.
+Use matching binaries and exit older tray managers before opening v5 files.
+
+The [SQLite engine](internal/sqlitev5) uses modernc.org/sqlite v1.64.0
+with CGO disabled. Both mount adapters share the verified namespace,
+locking and mutation paths. Encrypted SQLite pages and the rollback journal
+share one file. Database and journal capacity are each limited to 256 MiB.
+The 16 KiB BLOB default follows the [storage benchmarks](V5_PLAN.md).
+Check, info, compaction and password changes require unmounted v5 files.
+Manual compaction rebuilds linked data using the same protected identity.
+Test fixtures use a lower scrypt cost. CLI and manager creation use 18.
+
+Windows foreground and background smoke tests passed for v5, including
+read-only access, busy refusal, idle detach, fsync followed by worker
+termination, Linux verification and opening a Linux-compacted copy.
+Test real power loss and isolated disk exhaustion before wider deployment.
+Review all SQLite dependency notices and corresponding source before
+packaging a release.
+
 ## Distribution and licensing
 
 [v0.1.0-alpha.7](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.7)

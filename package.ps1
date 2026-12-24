@@ -24,10 +24,24 @@ try {
     $root = & $go env GOROOT
     Copy-Item -Force "$root\LICENSE" "$stage\Go.txt"
     Copy-Item -Force (Join-Path (Split-Path $Compiler) 'license.txt') "$stage\InnoSetup.txt"
-    foreach ($module in 'filippo.io/age','filippo.io/hpke','golang.org/x/crypto','golang.org/x/sys') {
+    # Include the embedded SQLite distribution and its platform notices.
+    $modules = foreach ($program in 'pqfs.exe','pqfs-gui.exe') {
+        $metadata = & $go version -m $program
+        if ($LASTEXITCODE -ne 0) { throw "Cannot read dependencies for $program" }
+        foreach ($line in $metadata) {
+            if ($line -match '^\s*dep\s+(\S+)\s+') { $Matches[1] }
+        }
+    }
+    foreach ($module in ($modules | Sort-Object -Unique)) {
         $dir = & $go list -m -f '{{.Dir}}' $module
         if ($LASTEXITCODE -ne 0) { throw "Missing $module" }
-        Copy-Item -Force "$dir\LICENSE" "$stage\$($module.Replace('/','-')).txt"
+        $licenses = Get-ChildItem -LiteralPath $dir -File -Filter 'LICENSE*'
+        if (!$licenses) { throw "Missing license for $module" }
+        foreach ($license in $licenses) {
+            $name = $module.Replace('/','-')
+            if ($license.Name -ne 'LICENSE') { $name += '-' + $license.Name }
+            Copy-Item -Force -LiteralPath $license.FullName -Destination "$stage\$name.txt"
+        }
     }
     & $Compiler /Q "/DMsiHash=$hash" pqfs.iss
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }

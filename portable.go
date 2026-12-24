@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"os"
+
+	"pqfs/internal/hostfile"
+	"pqfs/internal/sqlitev5"
 
 	"filippo.io/age"
 )
@@ -67,8 +69,15 @@ func unlockContainer(path string, prompt promptFunc) (*age.HybridIdentity, error
 	if _, err = f.ReadAt(prefix[:], 0); err != nil {
 		return nil, err
 	}
+	if string(prefix[:]) == sqlitev5.Magic {
+		identity, _, err := sqlitev5.Header(f)
+		if err != nil {
+			return nil, err
+		}
+		return unlockEnvelope(identity, prompt)
+	}
 	if string(prefix[:]) != portableMagic {
-		return nil, errors.New("expected a v4 container, supply KEY before CONTAINER for separate-key volumes")
+		return nil, errors.New("expected a v4 or v5 container, supply KEY before CONTAINER for separate-key volumes")
 	}
 	_, wrapped, err := readLogHeader(f)
 	if err != nil {
@@ -77,17 +86,7 @@ func unlockContainer(path string, prompt promptFunc) (*age.HybridIdentity, error
 	return unlockEnvelope(wrapped, prompt)
 }
 
-func lockContainer(path string) (*os.File, error) {
-	lock, err := openSidecar(path + ".lock")
-	if err != nil {
-		return nil, err
-	}
-	if err = lockFile(lock); err != nil {
-		lock.Close()
-		return nil, fmt.Errorf("cannot lock container: %w", err)
-	}
-	return lock, nil
-}
+func lockContainer(path string) (*os.File, error) { return hostfile.LockContainer(path) }
 
 // Publish a complete new inode. Never overwrite a live key slot in place
 // or leave the old passphrase wrapper in a fallback slot.
@@ -107,6 +106,32 @@ func changeContainerPassword(path string, f *os.File, prompt promptFunc) error {
 	}
 	if !os.SameFile(old, current) {
 		return errors.New("container changed, retry")
+	}
+	var prefix [len(portableMagic)]byte
+	if _, err = f.ReadAt(prefix[:], 0); err != nil {
+		return err
+	}
+	if string(prefix[:]) == sqlitev5.Magic {
+		identity, _, err := sqlitev5.Header(f)
+		if err != nil {
+			return err
+		}
+		id, err := unlockEnvelope(identity, prompt)
+		if err != nil {
+			return err
+		}
+		db, err := sqlitev5.Open(f, id, true)
+		if err != nil {
+			return err
+		}
+		if err = db.Close(); err != nil {
+			return err
+		}
+		identity, err = wrapIdentity(id, prompt)
+		if err != nil {
+			return err
+		}
+		return atomicContainer(path, false, func(dst *os.File) error { return sqlitev5.Rewrap(f, dst, identity) })
 	}
 	_, wrapped, err := readLogHeader(f)
 	if err != nil {

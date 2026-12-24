@@ -2,11 +2,13 @@
 
 An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Windows supports offline storage commands and experimental writable and read-only drive mounts. Use disposable data while the format and implementation are under development.
 
+**Alpha.9 creates v5 portable containers by default.** Alpha.8 and earlier cannot open v5. Upgrade both systems before exchanging files. The new SQLite database has a 256 MiB limit including metadata. Use `init --v4 CONTAINER` for legacy compatibility or larger non-sparse volumes.
+
 [License](#license) - GPL-3.0-only
 
 ## Windows x64 downloads
 
-[Download v0.1.0-alpha.8 on GitHub](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.8).
+[Download v0.1.0-alpha.9 on GitHub](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.9).
 This prerelease is unsigned. Windows SmartScreen may warn when you run it.
 
 - **pqfs-setup-x64.exe** installs the manager and CLI and includes the optional WinFsp installer.
@@ -146,7 +148,7 @@ Launch **pqfs** from Start or run the extracted `pqfs-gui.exe`. To build and lau
 .\pqfs-gui.exe
 ```
 
-Use disposable v4 containers. Create or open a file, choose an automatic
+New containers use v5. Existing v4 containers open unchanged. Create or open a file, choose an automatic
 or manual drive letter, set read-only access or an idle timeout if desired,
 then mount. WinFsp is required for mounting. Verification and passphrase
 changes use native prompts and can run without WinFsp. Passing a drive-letter
@@ -154,7 +156,7 @@ changes use native prompts and can run without WinFsp. Passing a drive-letter
 
 To enable Explorer double-clicks for your account, run
 `.\pqfs-gui.exe --register` from the location where the executable will
-stay. Double-clicking a v4 container prompts for its passphrase, mounts
+stay. Double-clicking a v4 or v5 container prompts for its passphrase, mounts
 on a free drive letter and opens the drive in Explorer. An existing mount
 opens directly. New mounts use the manager's current read-only and idle
 settings (writable with idle locking off at startup). To pick a specific
@@ -164,9 +166,9 @@ pqfs under **Open with**. Existing Windows user choices are preserved.
 Run `.\pqfs-gui.exe --unregister` before moving or deleting the executable.
 Both actions are optional and require no administrator access.
 
-Choose **Information** to authenticate the selected v4 container and see
-file counts, logical and encrypted sizes, generation and estimated reclaimable
-space. To compact, unmount the source and choose **Compact to new file**.
+Choose **Information** to authenticate an unmounted container and see
+file counts, logical bytes and container size. V5 also reports database size.
+To compact, unmount the source and choose **Compact to new file**.
 Pick an unused .pqfs filename. The copy keeps the original protected identity
 and passphrase. The original stays selected and unchanged. Open the copy
 explicitly to verify or mount it. Both operations work without WinFsp.
@@ -194,7 +196,7 @@ go test ./...
 bash smoke.sh
 ```
 
-### One file and a passphrase (v4)
+### One file and a passphrase (v5)
 
 Create the empty mountpoint and initialize the container once. Choose a long, unique passphrase and store it securely. There is no password reset. Each command that unlocks a protected identity prompts on the controlling terminal with echo disabled.
 
@@ -209,7 +211,7 @@ cat ~/pqfs-mnt/greeting
 ./pqfs check ~/vault.pqfs
 ```
 
-To reopen, repeat only the mount command. The shell returns after verification and FUSE startup. A detached worker serves the mount. Close files and leave the directory before unmounting. **Unmount before copying or backing up a volume.** With v4 you only need to move the `.pqfs` file. The adjacent `.lock` file coordinates local access, contains no key material and can be recreated at the destination. Leave it in place while pqfs is using the volume.
+To reopen, repeat only the mount command. The shell returns after verification and FUSE startup. A detached worker serves the mount. Close files and leave the directory before unmounting. **Unmount before copying or backing up a volume.** With v4 or v5 you only need to move the `.pqfs` file. The adjacent `.lock` file coordinates local access, contains no key material and can be recreated at the destination. Leave it in place while pqfs is using the volume.
 
 ### Separate key and container (v2 or v3)
 
@@ -225,32 +227,33 @@ mkdir -m 700 -p ~/.config/pqfs ~/pqfs-mnt
 
 ## Command reference
 
-Use `./pqfs` on Linux or `.\pqfs.exe` on Windows. For Windows mounts, replace `MOUNTPOINT` with a drive letter such as `P:` or use `auto` when mounting. Where `[KEY]` appears, omit it for v4 and supply the separate identity file for v1–v3.
+Use `./pqfs` on Linux or `.\pqfs.exe` on Windows. For Windows mounts, replace `MOUNTPOINT` with a drive letter such as `P:` or use `auto` when mounting. Where `[KEY]` appears, omit it for v4 or v5 and supply the separate identity file for v1–v3.
 
 | Command | Purpose |
 | --- | --- |
-| `init CONTAINER` | Create a passphrase-protected v4 volume with a fresh embedded identity |
+| `init CONTAINER` | Create a passphrase-protected v5 volume with a fresh embedded identity |
+| `init --v4 CONTAINER` | Create a v4 volume for older readers |
 | `keygen [--passphrase] KEY` | Create a separate identity, unencrypted unless the flag is supplied |
 | `init KEY CONTAINER` | Create a separate-key v2 volume |
 | `init-log KEY CONTAINER` | Create a separate-key v3 volume |
-| `passwd KEY_OR_CONTAINER` | Add or change a separate key's passphrase, or change the passphrase on an unmounted v4 file |
+| `passwd KEY_OR_CONTAINER` | Add or change a separate key's passphrase, or change the passphrase on an unmounted v4 or v5 file |
 | `mount [--foreground] [--read-only] [--idle-timeout DURATION] [--no-auto-compact] [KEY] CONTAINER MOUNTPOINT` | Mount in an empty directory |
 | `status` | List visible pqfs mounts |
 | `info [KEY] CONTAINER` | Verify the snapshot and show space usage |
 | `check [KEY] CONTAINER` | Verify the snapshot and show the entry count |
 | `unmount MOUNTPOINT` | Detach the filesystem |
-| `migrate --embed KEY SOURCE DEST` | Copy v1, v2 or v3 into a fresh v4 volume |
+| `migrate --embed KEY SOURCE DEST` | Copy v1, v2 or v3 into a fresh v5 volume |
 | `migrate KEY SOURCE DEST` | Copy v1 into a new v2 container |
 | `compact KEY SOURCE DEST` | Copy live v2 or v3 data into a new v3 container |
-| `compact SOURCE DEST` | Copy live v4 data into a new v4 container with the same protected identity |
+| `compact SOURCE DEST` | Copy live v4 or v5 data into a new container of the same version with the same protected identity |
 
 ## Passphrase protection and recovery
 
 V4 generates an age hybrid identity in memory. The first 4 KiB page contains the v4 magic, a little-endian 32-bit envelope length and the identity encrypted with age's scrypt passphrase mode. The rest follows the v3 journal layout with version 4 in the encrypted index. The launcher unlocks the identity before starting the detached worker and sends it through an anonymous pipe. The unlocked identity stays in worker memory during use.
 
-The file data and index use age's hybrid ML-KEM-768 and X25519 recipients. **The passphrase protects the embedded identity.** Anyone with a v4 file can try guesses offline. The hybrid recipient cannot compensate for a weak passphrase. Scrypt uses a work factor of 18 (about 256 MiB of temporary working memory). A forgotten passphrase or damaged key envelope can make the entire file unreadable, even if both journal records are intact. Maintain verified backups.
+V4 file data and index use age's hybrid ML-KEM-768 and X25519 recipients. **The passphrase protects the embedded identity.** Anyone with a v4 or v5 file can try guesses offline. The hybrid recipient cannot compensate for a weak passphrase. Scrypt uses a work factor of 18 (about 256 MiB of temporary working memory). A forgotten passphrase or damaged key envelope can make the entire file unreadable, even if both journal records are intact. Maintain verified backups.
 
-To change a v4 passphrase, unmount and run `./pqfs passwd ~/vault.pqfs`. To protect a plain separate key or change its passphrase, use `./pqfs passwd ~/.config/pqfs/demo.key`. Both preserve the hybrid identity. For v4, pqfs verifies the live snapshot, rewraps the identity and copies the remaining ciphertext into a private replacement before atomic publication. Allow space for another full container. Older copies still unlock with their old credentials. Changing a passphrase does not revoke previously copied identities or securely erase previous files.
+To change a v4 or v5 passphrase, unmount and run `./pqfs passwd ~/vault.pqfs`. To protect a plain separate key or change its passphrase, use `./pqfs passwd ~/.config/pqfs/demo.key`. Both preserve the hybrid identity. For v4 and v5, pqfs verifies the live snapshot, rewraps the identity and copies the remaining ciphertext into a private replacement before atomic publication. Allow space for another full container. Older copies still unlock with their old credentials. Changing a passphrase does not revoke previously copied identities or securely erase previous files.
 
 On Linux, background mounting requires procfs at `/proc`. The worker logs to local syslog when available. Use `--foreground` for terminal diagnostics. Ctrl+C in foreground mode or SIGTERM to the worker requests unmount.
 
@@ -268,7 +271,7 @@ Idle unmounting is off by default. Supply a positive Go duration such as `30s`, 
 
 - `pqfs status` lists pqfs mounts visible in the current Linux mount namespace. It reads procfs without a key. The mount source exposes the format, PID and lock descriptor number. The container path comes from the worker’s open lock descriptor. Missing details appear as `-` on older mounts or when procfs access is restricted.
 - `pqfs unmount MOUNTPOINT` checks for a pqfs mount before calling `fusermount3 -u`. It refuses unrelated or stacked mounts. Close open files first. You can also use it to detach a disconnected pqfs mount after a worker crash.
-- `pqfs info [KEY] CONTAINER` verifies the live snapshot and reports file and directory counts, logical file bytes and container length. V2 through v4 include live chunk counts and ciphertext bytes. V3 and v4 add generation, index size, unpublished tail and estimated reclaimable bytes. The estimate counts superseded data, old indexes, alignment gaps and any unpublished tail. Actual savings depend on the new index size and filesystem allocation. For stable numbers, stop writes during inspection.
+- `pqfs info [KEY] CONTAINER` verifies the live snapshot and reports file and directory counts, logical file bytes and container length. V5 reports database size and requires an unmounted volume for inspection. V2 through v4 include live chunk counts and ciphertext bytes. V3 and v4 add generation, index size, unpublished tail and estimated reclaimable bytes. The estimate counts superseded data, old indexes, alignment gaps and any unpublished tail. Actual savings depend on the new index size and filesystem allocation. For stable numbers, stop writes during inspection.
 
 ## Container versions and migration
 
@@ -280,9 +283,42 @@ Mounting preserves the existing format. To switch from a separate key to a singl
 ./pqfs mount --read-only ~/portable.pqfs ~/pqfs-mnt
 ```
 
-The conversion generates a new identity and prompts for a new passphrase. It re-encrypts live data so the old key cannot open the new file. V1 requires its snapshot in memory. V2 and v3 data are processed one chunk at a time. Migration and manual compaction refuse existing destinations and leave the source intact. Verify your files and backups before retiring the original. Older binaries cannot open v4.
+The conversion generates a new identity and prompts for a new passphrase. It re-encrypts live data so the old key cannot open the new file. V1 requires its snapshot in memory. V2 and v3 data are processed one chunk at a time. Migration and manual compaction refuse existing destinations and leave the source intact. Verify your files and backups before retiring the original. V5 requires a v5-capable binary. To move a v4 volume to v5, copy files between two mounted volumes and verify the new one before retiring the original.
 
 To stay with separate keys, use `./pqfs migrate KEY SOURCE DEST` for v1 to v2 or `./pqfs compact KEY SOURCE DEST` for v2 to v3.
+
+### Encrypted SQLite storage in v5
+
+New portable containers and embedded-key migrations use v5. Opening an
+older container preserves its version. V5 stores the database and SQLite
+rollback journal inside the same file. The first 16 KiB holds two age
+messages. Scrypt protects the hybrid identity at work factor 18. The
+ML-KEM-768 + X25519 recipient protects a random 256-bit volume key.
+The remaining 16 KiB records use AES-256-GCM with random nonces. Two
+alternating authenticated roots identify live data and index records.
+The engine syncs changed records before publishing the next root.
+
+File names, file sizes, directories, BLOBs and journal contents are
+encrypted. New files use 16 KiB BLOBs. Capacity grows in 1 MiB increments
+with random padding. The format, key envelope, allocated size and update
+timing remain visible. Comparing copies reveals changed locations. Capacity
+can give clues about contents. Free space and padding are outside the live
+integrity check. A damaged root can expose an earlier generation. Keep
+backups and use disposable data.
+
+**Capacity:** The database and rollback journal each have a 256 MiB cap.
+Metadata and SQLite overhead reduce usable space. Sparse files may reach
+4 GiB logical size. A mounted drive can report more host free space than
+the database can use. Leave space for transactions, password changes and
+compaction. SQLite reuses freed pages. Use `compact SOURCE DEST` to rebuild
+a smaller copy with a fresh data key. Automatic journal compaction and
+the explicit `--auto-compact` option apply only to v3 and v4.
+
+Unmount before `check`, `info`, `compact` or `passwd` on v5. These commands
+take the sidecar lock. A worker interruption can leave a pending rollback
+journal. Preserve a copy, mount writable to allow SQLite recovery, unmount
+and run `check`. A read-only mount cannot perform recovery. Changes that
+fail during publication may require remounting before writes can resume.
 
 ### How v2 stores data
 
@@ -316,7 +352,7 @@ Run `go test -race ./...` to check concurrent writes and run the storage tests w
 
 After rebuilding, `bash smoke.sh` uses disposable data and requires FUSE, GNU `timeout` and about 70 MiB of free temporary space for the compaction test. It checks startup, error reporting, mount management and lock enforcement. It kills the daemon after a successful truncate and verifies the file after remounting. It also creates reclaimable v3 data with compaction disabled, then confirms that a normal remount reclaims space on the next commit.
 
-Run `python3 portable_smoke.py` for interactive v4 testing through a pseudo-terminal and FUSE. It exercises hidden prompts, wrong passwords, mounted password-change refusal, compaction, standalone copying and migration. It uses disposable credentials and requires similar temporary space.
+Run `python3 portable_smoke.py` for interactive v5 testing through a pseudo-terminal and FUSE. It exercises hidden prompts, wrong passwords, mounted password-change refusal, compaction, standalone copying and migration. It uses disposable credentials and requires similar temporary space.
 
 These tests cover process crashes. Power loss and physical disk failures remain untested. A killed writer can leave a private `.pqfs-*` temporary file beside the container. The next mount reads only the published container.
 

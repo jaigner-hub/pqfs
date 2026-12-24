@@ -79,14 +79,15 @@ func serveMount(paths []string, id *age.HybridIdentity, opts mountOptions, statu
 		return err
 	}
 	defer lock.Close()
-	v, err := load(real, id)
+	v, err := loadMount(real, id, opts.readOnly)
 	if err != nil {
 		return err
 	}
-	if opts.compact && v.tree.Version < 3 {
+	defer v.closeMount()
+	if opts.compact && (v.tree.Version < 3 || v.tree.Version > 4) {
 		return errors.New("--auto-compact requires a v3 or v4 container")
 	}
-	v.autoCompact = v.tree.Version >= 3 && !opts.noCompact && !opts.readOnly
+	v.autoCompact = v.tree.Version >= 3 && v.tree.Version <= 4 && !opts.noCompact && !opts.readOnly
 	if status != nil {
 		// All paths used after startup are absolute. Release the caller's cwd.
 		if err = os.Chdir("/"); err != nil {

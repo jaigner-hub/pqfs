@@ -76,7 +76,7 @@ func TestNativePanel(t *testing.T) {
 	}
 	box := filepath.Join(t.TempDir(), "test with spaces.pqfs")
 	pass := rand.Text()
-	if err := createPortable(box, "", nil, answers(t, pass, pass)); err != nil {
+	if err := createV5(box, "", nil, answers(t, pass, pass)); err != nil {
 		t.Fatal(err)
 	}
 	start := windows.StartupInfo{Desktop: desktopName}

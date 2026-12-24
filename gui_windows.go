@@ -54,7 +54,7 @@ const combo = tab | win.CBS_DROPDOWNLIST | win.WS_VSCROLL
 
 var panelItems = []dialogItem{
 	{"Button", 0, "Container and mount options", 10, 6, 338, 139, win.BS_GROUPBOX},
-	{"Static", pathID, "Select a v4 container or create a new one.", 20, 22, 202, 15, win.SS_PATHELLIPSIS | win.SS_NOPREFIX},
+	{"Static", pathID, "Select a v4 or v5 container or create one.", 20, 22, 202, 15, win.SS_PATHELLIPSIS | win.SS_NOPREFIX},
 	{"Button", openID, "&Browse...", 226, 18, 52, 20, tab},
 	{"Button", createID, "&New...", 284, 18, 54, 20, tab},
 	{"Static", 0, "Drive", 20, 43, 75, 12, 0},
@@ -404,7 +404,7 @@ func (p *panel) command(cmd uint16) {
 			label(h, resultID, "Ready to mount or verify.")
 			return
 		}
-		p.start(path, "Creating container", "Container created.", func(prompt promptFunc) error { return createPortable(path, "", nil, prompt) })
+		p.start(path, "Creating container", "Container created.", func(prompt promptFunc) error { return createV5(path, "", nil, prompt) })
 	case infoID:
 		path := p.path
 		p.start(path, "Reading container information", "Container information verified.", func(prompt promptFunc) error {
@@ -668,5 +668,5 @@ func compactPortableCopy(path, dest string, prompt promptFunc) error {
 	if err != nil {
 		return err
 	}
-	return compact(path, dest, id)
+	return compactSource(path, dest, id, true)
 }

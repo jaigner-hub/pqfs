@@ -52,6 +52,11 @@ func showInfo(w io.Writer, path string, id *age.HybridIdentity) error {
 	s.count(v.tree.Root)
 	var report strings.Builder
 	fmt.Fprintf(&report, "Format: v%d\nFiles: %d\nDirectories (excluding root): %d\nLogical bytes: %d\nContainer bytes: %d\n", v.tree.Version, s.files, s.dirs-1, s.logical, info.Size())
+	if v.tree.Version == 5 {
+		fmt.Fprintf(&report, "SQLite database bytes: %d\nDatabase limit: 256 MiB\n", v.dbBytes)
+		_, err = io.WriteString(w, report.String())
+		return err
+	}
 	if v.tree.Version >= 2 {
 		fmt.Fprintf(&report, "Live chunks: %d\nEncrypted chunk bytes: %d\n", s.chunks, s.ciphertext)
 	}

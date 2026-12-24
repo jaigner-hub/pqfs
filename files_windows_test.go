@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"pqfs/internal/hostfile"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -16,7 +18,7 @@ func privateFile(path string, info os.FileInfo) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	want, err := privateDescriptor()
+	want, err := hostfile.PrivateDescriptor()
 	return err == nil && sd.String() == want.String()
 }
 

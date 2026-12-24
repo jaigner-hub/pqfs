@@ -1,4 +1,4 @@
-package main
+package hostfile
 
 import (
 	"log"
@@ -7,13 +7,18 @@ import (
 	"syscall"
 )
 
-func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
+func LockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
 
 func openSidecar(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 }
 
 func privateTemp(dir string) (*os.File, error) { return os.CreateTemp(dir, ".pqfs-*") }
+
+// CreatePrivate creates a new file exclusively for the current user.
+func CreatePrivate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+}
 
 func publish(temp, path string, create bool) error {
 	dir := filepath.Dir(path)
@@ -38,7 +43,7 @@ func publish(temp, path string, create bool) error {
 	return nil
 }
 
-func openForReplacement(path string, writable bool) (*os.File, error) {
+func OpenForReplacement(path string, writable bool) (*os.File, error) {
 	if writable {
 		return os.OpenFile(path, os.O_RDWR, 0)
 	}

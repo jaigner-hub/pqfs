@@ -85,7 +85,7 @@ func mountWindows(args []string, prompt promptFunc) error {
 	}
 	fmt.Fprintln(os.Stderr, winfspNotice)
 	if !opts.foreground {
-		// A v4 passwd replaces the container. Deny delete sharing across
+		// A portable passwd replaces the container. Deny delete sharing across
 		// the lock handoff so the worker sees the envelope we unlocked.
 		if len(paths) == 2 {
 			guard, err := os.Open(path)
@@ -105,11 +105,12 @@ func mountWindows(args []string, prompt promptFunc) error {
 }
 
 func serveWindows(path, drive string, opts mountOptions, id *age.HybridIdentity, lock, ready *os.File) error {
-	v, err := load(path, id)
+	v, err := loadMount(path, id, opts.readOnly)
 	if err != nil {
 		return err
 	}
-	if opts.compact && v.tree.Version < 3 {
+	defer v.closeMount()
+	if opts.compact && (v.tree.Version < 3 || v.tree.Version > 4) {
 		return errors.New("--auto-compact requires a v3 or v4 container")
 	}
 	fs, err := newWindowsView(v, opts.readOnly, opts.noCompact)

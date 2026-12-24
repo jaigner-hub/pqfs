@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"filippo.io/age"
+	"pqfs/internal/sqlitev5"
 )
 
 // The magic and both commit records occupy separate 4 KiB regions.
@@ -302,6 +303,10 @@ func (v *volume) appendLog(f logFile, source *os.File, end int64) (err error) {
 // Compact into a new exclusive file. Reading through the same descriptor
 // keeps the source snapshot stable across a concurrent v2 replacement.
 func compact(path, dest string, id *age.HybridIdentity) error {
+	return compactSource(path, dest, id, false)
+}
+
+func compactSource(path, dest string, id *age.HybridIdentity, locked bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -313,12 +318,21 @@ func compact(path, dest string, id *age.HybridIdentity) error {
 	}
 	var v *volume
 	switch string(prefix[:]) {
+	case sqlitev5.Magic:
+		if !locked {
+			lock, err := lockContainer(path)
+			if err != nil {
+				return err
+			}
+			defer lock.Close()
+		}
+		return compactV5(f, dest, id)
 	case magic:
 		v, err = loadV2(path, f, id)
 	case logMagic, portableMagic:
 		v, err = loadLog(path, f, id)
 	default:
-		return errors.New("compact requires a v2, v3 or v4 source")
+		return errors.New("compact requires a v2 through v5 source")
 	}
 	if err != nil {
 		return err
