@@ -16,9 +16,11 @@ import (
 // The volume mutex protects both the namespace and open handles. A rename
 // can change the path while an existing handle still refers to the old entry.
 type winHandle struct {
-	e     *entry
-	flags int
-	pid   int
+	e           *entry
+	flags       int
+	pid         int
+	cleaned     bool
+	cleanupPath string
 }
 
 type windowsView struct {
@@ -48,7 +50,7 @@ func newWindowsView(v *volume, readOnly, noCompact bool) (*windowsView, error) {
 		rights = "FR"
 	}
 	acl := "D:P(A;;" + rights + ";;;" + user.User.Sid.String() + ")"
-	return &windowsView{v: v, handles: make(map[uint64]winHandle), options: []string{"-o", "uid=-1,gid=-1,FileInfoTimeout=0,volname=pqfs,FileSystemName=pqfs,FileSecurity=" + acl}}, nil
+	return &windowsView{v: v, handles: make(map[uint64]winHandle), options: []string{"-o", "uid=-1,gid=-1,FileInfoTimeout=0,FlushOnCleanup=1,volname=pqfs,FileSystemName=pqfs,FileSecurity=" + acl}}, nil
 }
 
 func (fs *windowsView) Init() {
@@ -176,7 +178,7 @@ func (fs *windowsView) register(e *entry, flags int) uint64 {
 	if fs.initialized != nil {
 		_, _, pid = fuse.Getcontext()
 	}
-	fs.handles[fs.next] = winHandle{e, flags, pid}
+	fs.handles[fs.next] = winHandle{e: e, flags: flags, pid: pid}
 	e.opens++
 	return fs.next
 }
@@ -328,12 +330,28 @@ func (fs *windowsView) Truncate(path string, size int64, fh uint64) int {
 func (fs *windowsView) Fsync(_ string, _ bool, _ uint64) int {
 	fs.v.Lock()
 	defer fs.v.finishRequest()
+	return fs.syncLocked()
+}
+
+func (fs *windowsView) syncLocked() int {
 	if fs.v.uncertain {
 		return -fuse.EIO
 	}
 	return 0
 }
-func (fs *windowsView) Flush(path string, fh uint64) int { return fs.Fsync(path, false, fh) }
+
+// With WinFsp FlushOnCleanup, Flush marks Windows cleanup. A mapped
+// section may still issue I/O until Release. Never drop the pin here.
+func (fs *windowsView) Flush(path string, fh uint64) int {
+	fs.v.Lock()
+	defer fs.v.finishRequest()
+	if h, ok := fs.handles[fh]; ok {
+		h.cleaned = true
+		h.cleanupPath = path
+		fs.handles[fh] = h
+	}
+	return fs.syncLocked()
+}
 func (fs *windowsView) Fsyncdir(path string, data bool, fh uint64) int {
 	return fs.Fsync(path, data, fh)
 }

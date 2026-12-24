@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,6 +19,14 @@ import (
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
+
+func TestOpenDriveRejectsInvalidSelection(t *testing.T) {
+	for _, d := range []driveStatus{{}, {Drive: "X:"}, {Drive: "X:\\folder", Device: "device"}, {Drive: "X:", Device: "stale"}} {
+		if err := openMountedDrive(d, func(string) error { t.Fatal("launched stale selection"); return nil }); err == nil {
+			t.Fatal("accepted invalid selection")
+		}
+	}
+}
 
 func TestGUISelection(t *testing.T) {
 	for _, path := range []string{"", `C:\demo.pqfs`, `D:\path with spaces\vault.PQFS`} {
@@ -48,12 +58,18 @@ func TestNativePanel(t *testing.T) {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	desktopName := wide("pqfs-test-" + rand.Text())
-	desktop, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(desktopName)), 0, 0, 0, 0x1ff, 0)
-	if desktop == 0 {
-		t.Fatal(err)
+	explore := os.Getenv("PQFS_TEST_EXPLORER") == "1" && os.Getenv("PQFS_TEST_WINFSP") == "1"
+	var desktopName *uint16
+	var desktop uintptr
+	if !explore {
+		desktopName = wide("pqfs-test-" + rand.Text())
+		var err error
+		desktop, _, err = user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(desktopName)), 0, 0, 0, 0x1ff, 0)
+		if desktop == 0 {
+			t.Fatal(err)
+		}
+		defer user32.NewProc("CloseDesktop").Call(desktop)
 	}
-	defer user32.NewProc("CloseDesktop").Call(desktop)
 	exe, err := filepath.Abs("pqfs-gui.exe")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +82,7 @@ func TestNativePanel(t *testing.T) {
 	start := windows.StartupInfo{Desktop: desktopName}
 	start.Cb = uint32(unsafe.Sizeof(start))
 	var proc windows.ProcessInformation
-	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe})), nil, nil, false, 0, nil, nil, &start, &proc); err != nil {
+	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe, box})), nil, nil, false, 0, nil, nil, &start, &proc); err != nil {
 		t.Fatal(err)
 	}
 	windows.CloseHandle(proc.Thread)
@@ -109,18 +125,20 @@ func TestNativePanel(t *testing.T) {
 	}
 	panel := find("pqfs - Encrypted drives")
 
-	var second windows.ProcessInformation
-	if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe, box})), nil, nil, false, 0, nil, nil, &start, &second); err != nil {
-		t.Fatal(err)
-	}
-	windows.CloseHandle(second.Thread)
-	defer windows.CloseHandle(second.Process)
-	if state, _ := windows.WaitForSingleObject(second.Process, 5000); state != windows.WAIT_OBJECT_0 {
-		windows.TerminateProcess(second.Process, 1)
-		t.Fatal("second launch did not forward selection")
-	}
-	if controlText(win.GetDlgItem(panel, pathID)) != box {
-		t.Fatal("wrong forwarded path")
+	forward := func() {
+		var second windows.ProcessInformation
+		if err := windows.CreateProcess(wide(exe), wide(windows.ComposeCommandLine([]string{exe, box})), nil, nil, false, 0, nil, nil, &start, &second); err != nil {
+			t.Fatal(err)
+		}
+		windows.CloseHandle(second.Thread)
+		defer windows.CloseHandle(second.Process)
+		if state, _ := windows.WaitForSingleObject(second.Process, 5000); state != windows.WAIT_OBJECT_0 {
+			windows.TerminateProcess(second.Process, 1)
+			t.Fatal("second launch did not forward selection")
+		}
+		if controlText(win.GetDlgItem(panel, pathID)) != box {
+			t.Fatal("wrong forwarded path")
+		}
 	}
 	result := win.GetDlgItem(panel, resultID)
 	click := func(h win.HWND, id int32) {
@@ -139,6 +157,28 @@ func TestNativePanel(t *testing.T) {
 		sendText(edit, win.WM_SETTEXT, pass)
 		click(dialog, win.IDOK)
 	}
+	wait("activation prompt", func() bool {
+		for _, title := range []string{"pqfs - Passphrase", "pqfs"} {
+			target = title
+			found = 0
+			user32.NewProc("EnumDesktopWindows").Call(desktop, enum, 0)
+			if found != 0 && win.IsWindowVisible(found) {
+				return true
+			}
+		}
+		return false
+	})
+	if target == "pqfs - Passphrase" {
+		click(find("pqfs - Passphrase"), win.IDCANCEL)
+		wait("cancelled activation", func() bool { return controlText(result) == "Cancelled." })
+	} else {
+		win.PostMessage(find("pqfs"), win.WM_CLOSE, 0, 0)
+		wait("mount failure", func() bool { return win.IsWindowEnabled(panel) })
+	}
+	click(panel, infoID)
+	answer()
+	win.PostMessage(find("pqfs - Container information"), win.WM_CLOSE, 0, 0)
+	wait("information", func() bool { return controlText(result) == "Container information verified." })
 	click(panel, verifyID)
 	answer()
 	wait("verified", func() bool { return controlText(result) == "Container verified." })
@@ -151,7 +191,11 @@ func TestNativePanel(t *testing.T) {
 			t.Fatal("live panel test requires no existing pqfs mounts")
 		}
 		click(panel, readOnlyID)
-		click(panel, mountID)
+		if explore {
+			forward()
+		} else {
+			click(panel, mountID)
+		}
 		answer()
 		defer func() {
 			drives, _ := windowsDrives()
@@ -161,7 +205,12 @@ func TestNativePanel(t *testing.T) {
 				}
 			}
 		}()
-		wait("mounted", func() bool { return controlText(result) == "Drive mounted." })
+		wait("mounted", func() bool {
+			if explore {
+				return controlText(result) == "Opened drive in Explorer."
+			}
+			return controlText(result) == "Drive mounted."
+		})
 		drives, err = windowsDrives()
 		if err != nil || len(drives) != 1 || drives[0].Container != box || drives[0].Mode != "read-only" {
 			t.Fatal("wrong mount configuration", err)
@@ -169,13 +218,45 @@ func TestNativePanel(t *testing.T) {
 		if controlText(win.GetDlgItem(panel, detailID)) != box {
 			t.Fatal("wrong selected drive details")
 		}
+		if !win.IsWindowEnabled(win.GetDlgItem(panel, openDriveID)) {
+			t.Fatal("Open disabled for mounted drive")
+		}
+		var root string
+		if err := openMountedDrive(drives[0], func(s string) error { root = s; return nil }); err != nil || root != drives[0].Drive+"\\" {
+			t.Fatal("incorrect Explorer destination", root, err)
+		}
+		if explore {
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt == 1 {
+					forward()
+				}
+				// Only close the window showing this test's disposable drive.
+				check := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `
+				$shell = New-Object -ComObject Shell.Application
+				for ($i=0; $i -lt 50; $i++) {
+					foreach ($w in $shell.Windows()) {
+						if ($w.Document.Folder.Self.Path -eq $env:PQFS_TEST_ROOT) {
+							$w.Quit()
+							exit 0
+						}
+					}
+					Start-Sleep -Milliseconds 100
+				}
+				exit 1`)
+				check.Env = append(os.Environ(), "PQFS_TEST_ROOT="+root)
+				if err := check.Run(); err != nil {
+					t.Fatal("Explorer did not show the mounted root", err)
+				}
+				wait("opened", func() bool { return controlText(result) == "Opened drive in Explorer." })
+			}
+		}
 		click(panel, unmountID)
 		wait("unmounted", func() bool {
 			return controlText(result) == drives[0].Drive+" unmounted."
 		})
 	}
-	if win.IsWindowEnabled(win.GetDlgItem(panel, unmountID)) {
-		t.Fatal("unmount enabled after detach")
+	if win.IsWindowEnabled(win.GetDlgItem(panel, unmountID)) || win.IsWindowEnabled(win.GetDlgItem(panel, openDriveID)) {
+		t.Fatal("drive actions enabled after detach")
 	}
 	click(panel, exitID)
 	if state, _ := windows.WaitForSingleObject(proc.Process, 3000); state != windows.WAIT_OBJECT_0 {
@@ -207,6 +288,58 @@ func TestTrayMenu(t *testing.T) {
 			if int(id) != firstDriveItem+i {
 				t.Fatal("incorrect drive command", id)
 			}
+		}
+	}
+}
+
+func TestCompactPortableCopy(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "source.pqfs"), filepath.Join(dir, "copy.pqfs")
+	pass := rand.Text()
+	if err := createPortable(src, "", nil, answers(t, pass, pass)); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before := read(src)
+	lock, err := lockContainer(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = compactPortableCopy(src, dst, answers(t))
+	lock.Close()
+	if err == nil {
+		t.Fatal("accepted busy source")
+	}
+	if err = compactPortableCopy(src, dst, answers(t, rand.Text())); err == nil {
+		t.Fatal("accepted wrong password")
+	}
+	if _, err = os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatal("published on failure")
+	}
+	if err = compactPortableCopy(src, dst, answers(t, pass)); err != nil {
+		t.Fatal(err)
+	}
+	copyBytes := read(dst)
+	if err = compactPortableCopy(src, dst, answers(t, pass)); err == nil {
+		t.Fatal("replaced destination")
+	}
+	if !bytes.Equal(copyBytes, read(dst)) || !bytes.Equal(before, read(src)) {
+		t.Fatal("existing file changed")
+	}
+	for _, path := range []string{src, dst} {
+		id, err := unlockContainer(path, answers(t, pass))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := load(path, id)
+		if err != nil || v.tree.Version != 4 {
+			t.Fatal("failed to reopen v4", err)
 		}
 	}
 }

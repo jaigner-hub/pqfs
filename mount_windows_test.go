@@ -4,8 +4,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +106,7 @@ func TestLiveWindowsView(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readBox(t, n.v.path)
+	fs.initialized = make(chan struct{})
 	host := fuse.NewFileSystemHost(fs)
 	done := make(chan bool, 1)
 	go func() { done <- host.Mount(drive, fs.options) }()
@@ -146,6 +149,73 @@ func TestLiveWindowsView(t *testing.T) {
 	data, err := os.ReadFile(root + "note")
 	if err != nil || !bytes.Equal(data, want) {
 		t.Fatal("read failed", err)
+	}
+	device, err := driveDevice(drive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("MappedFileCleanup", func(t *testing.T) {
+		file, err := os.Open(root + "note")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		section, err := windows.CreateFileMapping(windows.Handle(file.Fd()), nil, windows.PAGE_READONLY, 0, 0, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(section)
+		view, err := windows.MapViewOfFile(section, windows.FILE_MAP_READ, 0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.UnmapViewOfFile(view)
+		// Fault in a page as a preview handler would.
+		var b [1]byte
+		if err := windows.ReadProcessMemory(windows.CurrentProcess(), view, &b[0], 1, nil); err != nil || b[0] != want[0] {
+			t.Fatal("mapped read", err)
+		}
+		if err = file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			fs.v.Lock()
+			pending := false
+			for _, h := range fs.handles {
+				if h.e == n.e && h.cleaned {
+					pending = true
+				}
+			}
+			fs.v.Unlock()
+			if pending {
+				fs.retryCleanup(device, os.Getpid())
+				time.Sleep(100 * time.Millisecond)
+				if _, err := fs.reserveDetach(0, os.Getpid()); err == nil {
+					t.Fatal("detached with active mapping")
+				}
+				return
+			}
+		}
+		t.Fatal("no cleanup callback before mapped file release")
+	})
+	// Stand in for the shell with the test process as the known opener.
+	for i := 0; i < 20; i++ {
+		fs.v.Lock()
+		pending := false
+		for _, h := range fs.handles {
+			if h.e == n.e {
+				pending = true
+			}
+		}
+		fs.v.Unlock()
+		if !pending {
+			break
+		}
+		if i == 19 {
+			t.Fatal("mapped file never released")
+		}
+		fs.retryCleanup(device, os.Getpid())
+		time.Sleep(100 * time.Millisecond)
 	}
 	f, err := os.OpenFile(root+"note", os.O_WRONLY, 0)
 	if err == nil {
@@ -256,7 +326,7 @@ func TestWindowsDetachGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.v.lastActivity = time.Now()
-	if wait, err := fs.beginDetach(time.Minute); wait <= 0 || err != nil || fs.stopping {
+	if wait, err := fs.beginDetach(time.Minute, ""); wait <= 0 || err != nil || fs.stopping {
 		t.Fatal("ignored recent activity")
 	}
 	rc, fh := fs.Open("/note", fuse.O_RDONLY)
@@ -264,11 +334,22 @@ func TestWindowsDetachGate(t *testing.T) {
 		t.Fatal(rc)
 	}
 	fs.v.lastActivity = time.Now().Add(-time.Minute)
-	if wait, err := fs.beginDetach(time.Second); wait <= 0 || err == nil || fs.stopping {
+	if wait, err := fs.beginDetach(time.Second, ""); wait <= 0 || err == nil || fs.stopping {
 		t.Fatal("idle detach ignored open file")
 	}
+	if fs.Fsync("/note", false, fh) != 0 || fs.handles[fh].cleaned {
+		t.Fatal("fsync incorrectly marked cleanup")
+	}
+	fs.v.uncertain = true
+	if fs.Flush("/note", fh) != -fuse.EIO || !fs.handles[fh].cleaned {
+		t.Fatal("cleanup lost uncertainty or failed to record pending release")
+	}
+	fs.v.uncertain = false
+	if _, err := fs.reserveDetach(0, 42); err == nil || !strings.Contains(err.Error(), "final release is pending") || fs.stopping {
+		t.Fatal("cleanup must remain busy", err)
+	}
 	fs.Release("/note", fh)
-	if wait, err := fs.beginDetach(0); wait != 0 || err != nil || !fs.stopping {
+	if wait, err := fs.beginDetach(0, ""); wait != 0 || err != nil || !fs.stopping {
 		t.Fatal("manual detach failed")
 	}
 	if rc, _ := fs.Open("/note", fuse.O_RDONLY); rc != -fuse.EBUSY {
@@ -307,8 +388,78 @@ func TestDesktopRootWatches(t *testing.T) {
 		fs.stopping = false
 		fs.handles[1] = winHandle{e: tc.entry, pid: tc.pid}
 		_, err = fs.reserveDetach(0, 42)
+		if tc.busy && tc.pid == 42 && (err == nil || !strings.Contains(err.Error(), "Windows Explorer")) {
+			t.Fatal("missing shell diagnostic", err)
+		}
 		if (err != nil) != tc.busy || fs.stopping == tc.busy {
 			t.Fatal("unexpected detach decision", tc.pid, tc.busy)
+		}
+	}
+}
+
+func TestBusyUnmountRetry(t *testing.T) {
+	for _, tc := range []struct {
+		busy  int
+		fail  bool
+		calls int
+	}{{0, false, 1}, {2, false, 3}, {8, false, 5}, {1, true, 2}} {
+		calls := 0
+		blocked := busyDrive{message: "drive is busy"}
+		changed := errors.New("mapping changed")
+		err := retryBusyUnmount(func() error {
+			calls++
+			if calls <= tc.busy {
+				return blocked
+			}
+			if tc.fail {
+				return changed
+			}
+			return nil
+		}, func(time.Duration) {})
+		var want error
+		if tc.fail {
+			want = changed
+		} else if tc.busy >= 5 {
+			want = blocked
+		}
+		if calls != tc.calls || err != want {
+			t.Fatal(tc, calls, err)
+		}
+	}
+}
+
+func TestExplorerReleaseDuringUnmount(t *testing.T) {
+	n, _ := chunkFile(t)
+	fs, err := newWindowsView(n.v, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		release, other, want int
+		success              bool
+	}{
+		{9, 0, 9, true}, {0, 0, 24, false}, {0, 1, 4, false}, {0, 8, 8, false},
+	} {
+		fs.stopping = false
+		fs.handles = map[uint64]winHandle{1: {e: n.e, pid: 42}, 2: {e: n.v.tree.Root, pid: 42}}
+		pauses := 0
+		err = retryBusyUnmount(func() error {
+			_, err := fs.reserveDetach(0, 42)
+			return err
+		}, func(d time.Duration) {
+			if d != 250*time.Millisecond || fs.stopping {
+				t.Fatal("unsafe retry")
+			}
+			pauses++
+			if pauses == tc.release {
+				delete(fs.handles, 1)
+			}
+			if pauses == tc.other {
+				fs.handles[3] = winHandle{e: n.e, pid: 0}
+			}
+		})
+		if pauses != tc.want || (err == nil) != tc.success || fs.stopping != tc.success {
+			t.Fatal(tc, pauses, err)
 		}
 	}
 }

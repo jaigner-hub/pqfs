@@ -19,14 +19,14 @@ try {
     $env:GOARCH = 'amd64'
     $env:CGO_ENABLED = '0'
 
-    & $go build -o pqfs.exe .
+    & $go build -trimpath -o pqfs.exe .
     if ($LASTEXITCODE -ne 0) { throw 'pqfs build failed' }
     Write-Host "Built $PSScriptRoot\pqfs.exe (windows/amd64, CGO disabled)"
 
     if ($Gui) {
         & $go tool rsrc -arch amd64 -manifest internal/guiassets/pqfs.manifest -ico internal/guiassets/pqfs.ico -o internal/guiassets/rsrc_windows_amd64.syso
         if ($LASTEXITCODE -ne 0) { throw 'GUI resource generation failed' }
-        & $go build -tags pqfsgui -ldflags '-H=windowsgui' -o pqfs-gui.exe .
+        & $go build -trimpath -tags pqfsgui -ldflags '-H=windowsgui' -o pqfs-gui.exe .
         if ($LASTEXITCODE -ne 0) { throw 'GUI build failed' }
         Write-Host "Built $PSScriptRoot\pqfs-gui.exe"
     }

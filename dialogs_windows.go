@@ -135,13 +135,17 @@ func askPassword(parent win.HWND, path, prompt string) ([]byte, error) {
 }
 
 func chooseContainer(parent win.HWND, create bool) string {
+	return chooseFile(parent, create, "Create a new pqfs container")
+}
+
+func chooseFile(parent win.HWND, create bool, title string) string {
 	buf := make([]uint16, 32768)
 	filter := utf16.Encode([]rune("pqfs containers (*.pqfs)\x00*.pqfs\x00All files\x00*.*\x00\x00"))
 	dlg := win.OPENFILENAME{HwndOwner: parent, LpstrFile: &buf[0], NMaxFile: uint32(len(buf)), LpstrFilter: &filter[0], LpstrDefExt: wide("pqfs"), Flags: win.OFN_EXPLORER | win.OFN_DONTADDTORECENT | win.OFN_NOCHANGEDIR | win.OFN_PATHMUSTEXIST}
 	dlg.LStructSize = uint32(unsafe.Sizeof(dlg))
 	if create {
 		dlg.Flags |= 0x10000 // OFN_NOTESTFILECREATE
-		dlg.LpstrTitle = wide("Create a new pqfs container")
+		dlg.LpstrTitle = wide(title)
 		if !win.GetSaveFileName(&dlg) {
 			return ""
 		}

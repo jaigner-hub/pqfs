@@ -125,16 +125,31 @@ The optional x64 GUI uses native Win32 dialogs, a tray icon and a per-session
 user-restricted selection pipe. It reuses the CLI storage and worker routines.
 The v4 preview supports creation, verification, passphrase changes, drive
 selection, idle and read-only options, listing and unmounting. Exit leaves
-independent workers running. Private desktop tests covered prompts, cancellation,
+independent workers running. Alpha 5 adds Open for the selected mounted
+drive and checks the device and worker before launching Explorer.
+Alpha 6 fixes the Windows launch error by using os/exec to supply the
+standard handles. Add PQFS_TEST_EXPLORER=1 to the live native panel test
+on an Explorer desktop to launch, verify and close the disposable drive window.
+That opt-in test runs the panel on the interactive desktop. Other panel
+tests continue to use a private desktop.
+Private desktop tests covered prompts, cancellation,
 verification and live read-only mount and detach. The user confirmed both writable
 and read-only GUI mounts. The manager now supports optional per-user
-Explorer registration with --register and --unregister. Double-clicks
-select a container for explicit confirmation. The tray menu supports
+Explorer registration with --register and --unregister. Alpha 7 handles
+first launch and forwarded paths by opening the current mount or prompting
+for a v4 passphrase and opening a new automatic drive after readiness.
+Browse remains selection-only. The tray menu supports
 per-drive unmount. Tests covered disposable registry keys, menu commands
 and second-instance activation with spaces in the path. Check actual
 Explorer double-clicks, tray interaction and scaling on a desktop.
-Coordinated shutdown, migration, compaction and
-separate-key management in the GUI remain pending.
+The user confirmed Explorer double-click activation after registration.
+
+The GUI now reuses the authenticated storage report and manual compaction
+for v4. Compaction locks the unmounted source and requires an exclusive
+destination. Tests exercised the information dialog, reopened both files,
+and checked lock conflicts, failed authentication and destination collisions.
+Next work includes migration, separate-key management, automatic drive
+refresh and coordinated shutdown with an unmount-all option.
 
 ## Native GUI and driverless browser
 
@@ -159,7 +174,7 @@ separate-key management in the GUI remain pending.
 | --- | --- |
 | pqfs-cli-x64.exe | Standalone command line, usable without WinFsp |
 | pqfs-portable-x64.zip | Portable app and CLI, optional installed runtime for mounting |
-| pqfs-setup-x64.exe | Inno Setup installer with optional shell integration |
+| pqfs-setup-x64.exe | Windows x64 prerelease with bundled WinFsp 2.2 and optional shell integration |
 
 The [upstream license](https://github.com/winfsp/winfsp/blob/master/License.txt)
 uses GPLv3 with a conditional FLOSS exception covering DLL linking and
@@ -180,16 +195,43 @@ Paid support and services fit the open-source plan. Before offering separate
 commercial terms, verify rights to every included contribution and dependency.
 Obtain any additional permissions needed, including for WinFsp.
 
-**WinFsp redistribution review remains open.**
-Before distributing linked builds or bundling, review the pinned WinFsp release, cgofuse,
-installer and all distributed components. Confirm a compatible licensing
-route and meet its notice and source obligations. Do not assume permission
-to redistribute or bundle an MSI. No installer or runtime is included yet.
+The Inno Setup 7 preview targets the FLOSS exception in the
+[2.2 license](https://github.com/winfsp/winfsp/blob/v2.2/License.txt).
+package.ps1 checks the official unmodified winfsp-2.2.26323.msi digest
+and NAVIMATICS LLC signature before embedding. Setup checks the extracted
+digest before launching Windows Installer with consent. It checks the DLL
+file version only. Mount still validates the runtime. Uninstall leaves
+the shared driver alone. Login startup remains future work.
 
-Plan Inno Setup to reuse a compatible installation, request consent for
-installation or upgrade when needed, and verify the official MSI signature,
-publisher and pinned digest before execution. Support an unmodified offline
-MSI only where permitted. Handle reboot and failed installation explicitly.
-Offer .pqfs associations, custom icons, Explorer actions and optional login
-startup. Remove only pqfs-owned registrations and application files during
-uninstall. Preserve shared WinFsp installations, containers and keys.
+Run installer_smoke.ps1 after packaging. Its test build skips Explorer,
+Start menu and uninstall registration and never launches the driver MSI.
+Local tests covered MSI extraction, 2.2 reuse, reinstall and uninstall
+with disposable keys and containers. Test missing and stale runtimes,
+UAC, cancellation, reboot, and shell integration on clean VMs. Before
+publishing, review notices and corresponding source for the exact release.
+
+### Explorer busy reports
+
+The installed alpha reported an intermittent file handle opened by desktop
+Explorer. Its lifetime and cause remain unresolved. Alpha 2 workers report
+whether only desktop Explorer blocks detach. Updated clients retry every
+250 ms for up to six seconds in that case and one second otherwise, checking
+the device each time. Older workers retain the shorter retry window.
+Tests simulate delayed release, persistent handles and mixed openers.
+Retest after upgrading and remounting. Only shell root handles are ignored.
+
+Alpha 2 still hit this refusal. A later Explorer snapshot showed only
+root handles. Alpha 3 enables WinFsp FlushOnCleanup to distinguish cleanup
+from final release. A live read-only file mapping reproduced a delayed
+release after handle closure. This does not establish the cause on the
+reported drive. Keep mapped files pinned and busy until Release.
+
+Alpha 3 confirmed pending release on the affected mount. A disposable
+mapping with a page read stayed pending for seven seconds after unmapping.
+A zero-access open and close cleared the delay. A metadata-only pass on
+the affected drive also allowed normal unmount and worker exit.
+Alpha 4 retries cleanup on manual detach for up to eight matching desktop
+Explorer files per attempt using the original device outside the mutex.
+Renamed paths that no longer match are skipped. Active mappings, other
+openers and missing Release callbacks still block detach. Idle detach
+does not reopen files. Live tests exercise both active and unmapped views.

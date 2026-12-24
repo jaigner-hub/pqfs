@@ -4,6 +4,23 @@ An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Wi
 
 [License](#license) - GPL-3.0-only
 
+## Windows installer preview
+
+Run `pqfs-setup-x64.exe` as your normal user. Setup installs the manager
+and CLI under `%LOCALAPPDATA%\Programs\pqfs` and adds a Start menu shortcut.
+Explorer registration is optional. For drive mounts, select WinFsp when
+offered and approve its separate installer. The official WinFsp 2.2 MSI
+is included for offline use. Setup reuses an existing 2.x x64 DLL from
+2.2 onward. Storage commands work without the driver.
+
+Unmount all drives and exit the tray manager before upgrading or removing
+pqfs. Uninstall leaves WinFsp, containers and keys in place.
+
+Build with Inno Setup 7 and `.\package.ps1` from PowerShell. The first
+build downloads the pinned MSI and license. The script verifies the MSI
+signature, publisher and SHA-256, runs both Windows builds and checks,
+and writes the unsigned installer to `dist`.
+
 ## Windows storage CLI
 
 Use a modern x64 Windows system, Go 1.26.12 or newer and a trusted local NTFS
@@ -70,7 +87,17 @@ lock file in place. Use `--foreground` for diagnostics and Ctrl+C shutdown.
   It shows the drive, format, mode, process ID, idle timeout and container
   path without unlocking the container or resetting the timer.
 - `unmount P:` asks the owning worker to detach. It refuses unrecognized or
-  stacked mappings and busy drives. Close files and directories and retry.
+  stacked mappings and busy drives. The CLI and GUI retry every 250 ms
+  for one second, extending to six seconds when the worker reports only
+  desktop Explorer blockers. Each attempt checks the original device.
+  If still busy, close previews, files and directories and retry.
+  “Final release is pending” means Windows reported handle cleanup, but
+  WinFsp has not released the file. Memory mappings can outlive a handle.
+  The opening PID identifies the original opener only.
+  If only cleaned-up desktop Explorer files block a manual unmount,
+  pqfs briefly opens and closes those files with zero requested access
+  to trigger another Windows cleanup. It still requires final release.
+  Close active previews and applications if the drive remains busy.
   Foreground mounts also respond to this command.
 - Idle unmounting is off by default. With `--idle-timeout 15m`, filesystem
   requests reset the timer. Open handles delay detachment and the worker
@@ -102,21 +129,33 @@ Use disposable v4 containers. Create or open a file, choose an automatic
 or manual drive letter, set read-only access or an idle timeout if desired,
 then mount. WinFsp is required for mounting. Verification and passphrase
 changes use native prompts and can run without WinFsp. Passing a drive-letter
-.pqfs path to the manager selects it for confirmation in the current session.
+.pqfs path to the manager starts the same flow as an Explorer double-click.
 
 To enable Explorer double-clicks for your account, run
 `.\pqfs-gui.exe --register` from the location where the executable will
-stay. Double-clicking selects the container in the manager. Review the path
-and mount options before clicking Mount. Windows may ask you to choose
+stay. Double-clicking a v4 container prompts for its passphrase, mounts
+on a free drive letter and opens the drive in Explorer. An existing mount
+opens directly. New mounts use the manager's current read-only and idle
+settings (writable with idle locking off at startup). To pick a specific
+letter or adjust options first, use **Browse...** and **Mount**.
+Windows may ask you to choose
 pqfs under **Open with**. Existing Windows user choices are preserved.
 Run `.\pqfs-gui.exe --unregister` before moving or deleting the executable.
 Both actions are optional and require no administrator access.
+
+Choose **Information** to authenticate the selected v4 container and see
+file counts, logical and encrypted sizes, generation and estimated reclaimable
+space. To compact, unmount the source and choose **Compact to new file**.
+Pick an unused .pqfs filename. The copy keeps the original protected identity
+and passphrase. The original stays selected and unchanged. Open the copy
+explicitly to verify or mount it. Both operations work without WinFsp.
 
 **Exiting the manager leaves mounted drives unlocked.** Use Refresh and
 Unmount before exiting to lock them. When the tray is available, closing
 the window hides it. Click the tray icon to bring it back. Right-click to open a container,
 unmount an individual drive or exit. Select a drive in the manager to
-see its container path.
+see its container path. Choose **Open** under **Mounted drives** to open
+the selected drive in File Explorer. **Browse...** selects a container file.
 
 Windows detach ignores root directory handles opened by the desktop shell
 because Explorer keeps watches there. This includes other root opens by that

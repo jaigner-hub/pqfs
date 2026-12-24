@@ -21,6 +21,7 @@ import (
 type driveStatus struct {
 	Drive, Device, Container, Mode, Idle, Error string
 	Version, PID                                int
+	ExplorerOnly                                bool
 }
 
 func controlPipe(drive string) (name, sid string, err error) {
@@ -75,8 +76,30 @@ func unmountSelected(selected driveStatus) error {
 	if selected.Device == "" {
 		return errors.New("select a mounted drive")
 	}
-	_, err := queryExpectedDrive(selected.Drive, "unmount", selected.Device)
-	return err
+	return retryBusyUnmount(func() error {
+		_, err := queryExpectedDrive(selected.Drive, "unmount", selected.Device)
+		return err
+	}, time.Sleep)
+}
+
+type busyDrive struct {
+	message      string
+	explorerOnly bool
+}
+
+func (e busyDrive) Error() string { return e.message }
+
+// A release callback may trail the Explorer window closing. Retry only
+// explicit busy replies, never ambiguous transport or mapping failures.
+func retryBusyUnmount(attempt func() error, pause func(time.Duration)) error {
+	for i := 0; ; i++ {
+		err := attempt()
+		var busy busyDrive
+		if !errors.As(err, &busy) || i >= 24 || (i >= 4 && !busy.explorerOnly) {
+			return err
+		}
+		pause(time.Second / 4)
+	}
 }
 
 func queryExpectedDrive(drive, command, expected string) (driveStatus, error) {
@@ -111,6 +134,9 @@ func queryExpectedDrive(drive, command, expected string) (driveStatus, error) {
 	}
 	if result.Drive != drive || result.Device != device {
 		return result, errors.New("drive mapping changed")
+	}
+	if command == "unmount" && strings.HasPrefix(result.Error, "drive is busy") {
+		return result, busyDrive{result.Error, result.ExplorerOnly}
 	}
 	if result.Error != "" {
 		return result, errors.New(result.Error)
@@ -158,7 +184,11 @@ func windowsUnmount(drive string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = queryDrive(drive, "unmount"); err != nil {
+	device, err := driveDevice(drive)
+	if err != nil {
+		return err
+	}
+	if err = unmountSelected(driveStatus{Drive: drive, Device: device}); err != nil {
 		return fmt.Errorf("cannot unmount %s (%w)", drive, err)
 	}
 	return nil
@@ -194,17 +224,57 @@ func acceptControls(listener net.Listener, requests chan<- controlRequest, stop 
 func sendStatus(conn net.Conn, s driveStatus, err error) {
 	if err != nil {
 		s.Error = err.Error()
+		var busy busyDrive
+		s.ExplorerOnly = errors.As(err, &busy) && busy.explorerOnly
 	}
 	json.NewEncoder(conn).Encode(s)
 	conn.Close()
 }
 
-func (fs *windowsView) beginDetach(idle time.Duration) (time.Duration, error) {
+func (fs *windowsView) beginDetach(idle time.Duration, device string) (time.Duration, error) {
 	var desktopPID uint32
 	if shell := windows.GetShellWindow(); shell != 0 {
 		windows.GetWindowThreadProcessId(shell, &desktopPID)
 	}
-	return fs.reserveDetach(idle, int(desktopPID))
+	wait, err := fs.reserveDetach(idle, int(desktopPID))
+	if idle == 0 && err != nil && desktopPID != 0 {
+		fs.retryCleanup(device, int(desktopPID))
+	}
+	return wait, err
+}
+
+// After a mapped preview goes away, Windows can retain the file object
+// past cleanup. A fresh open/close gives WinFsp another last-handle
+// cleanup. Only Release clears a blocker; the next control request must
+// still revalidate the device and pass the normal detach gate.
+func (fs *windowsView) retryCleanup(device string, desktopPID int) {
+	if desktopPID <= 0 || !strings.HasPrefix(device, `\Device\Volume{`) || !strings.HasSuffix(device, "}") {
+		return
+	}
+	paths := make(map[string]bool)
+	fs.v.Lock()
+	for _, h := range fs.handles {
+		if h.pid != desktopPID || (h.e != fs.v.tree.Root && !h.cleaned) {
+			fs.v.Unlock()
+			return
+		}
+		if len(paths) < 8 && h.cleaned && h.e.Children == nil && fs.lookup(h.cleanupPath) == h.e {
+			paths[h.cleanupPath] = true
+		}
+	}
+	fs.v.Unlock()
+	// Reentering the mount needs the volume mutex. Address the original
+	// device directly so a reassigned letter cannot redirect the probe.
+	for path := range paths {
+		name, err := windows.UTF16PtrFromString(`\\?\GLOBALROOT` + device + strings.ReplaceAll(path, "/", `\`))
+		if err != nil {
+			continue
+		}
+		h, err := windows.CreateFile(name, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		if err == nil {
+			windows.CloseHandle(h)
+		}
+	}
 }
 
 func (fs *windowsView) reserveDetach(idle time.Duration, desktopPID int) (time.Duration, error) {
@@ -218,15 +288,40 @@ func (fs *windowsView) reserveDetach(idle time.Duration, desktopPID int) (time.D
 	// Explorer can retain root directory watches for the lifetime of a
 	// drive. Only ignore the desktop shell's root handles. A real file,
 	// subdirectory, unknown process or other application still blocks detach.
+	// Prefer a non-shell blocker so map iteration order cannot give an
+	// unrelated application the longer Explorer retry interval.
+	var blocker winHandle
 	for _, h := range fs.handles {
-		if desktopPID > 0 && h.pid == desktopPID && h.e == fs.v.tree.Root {
-			continue
+		if desktopPID <= 0 || h.pid != desktopPID {
+			blocker = h
+			break
+		}
+		if h.e != fs.v.tree.Root && (blocker.e == nil || blocker.cleaned) {
+			blocker = h
+		}
+	}
+	if h := blocker; h.e != nil {
+		kind := "file"
+		if h.e == fs.v.tree.Root {
+			kind = "drive root"
+		} else if h.e.Children != nil {
+			kind = "subdirectory"
 		}
 		hint := ""
 		if h.pid > 0 {
 			hint = fmt.Sprintf(" (opening PID %d)", h.pid)
 		}
-		return max(idle, time.Second), fmt.Errorf("drive is busy%s; close open files and directories", hint)
+		explorer := desktopPID > 0 && h.pid == desktopPID
+		if explorer {
+			hint = fmt.Sprintf(" (Windows Explorer, opening PID %d)", h.pid)
+		}
+		if h.cleaned {
+			return max(idle, time.Second), busyDrive{"drive is busy: file handle closed" + hint + ", but final release is pending. Close apps or previews using files on this drive, then retry.", explorer}
+		}
+		if explorer {
+			return max(idle, time.Second), busyDrive{"drive is busy: " + kind + " still open" + hint + ". Close previews and Explorer windows on this drive, then retry.", true}
+		}
+		return max(idle, time.Second), busyDrive{fmt.Sprintf("drive is busy: %s still open%s. Close open files and directories, then retry.", kind, hint), false}
 	}
 	fs.stopping = true
 	return 0, nil
@@ -337,7 +432,7 @@ func manageWindowsMount(fs *windowsView, drive string, idle time.Duration, lock,
 		case <-tick:
 			timeout = idle
 		}
-		remaining, err := fs.beginDetach(timeout)
+		remaining, err := fs.beginDetach(timeout, device)
 		if remaining > 0 {
 			if reply != nil {
 				sendStatus(reply, status, err)
