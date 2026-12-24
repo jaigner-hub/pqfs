@@ -7,8 +7,9 @@ UsePreviousAppDir=no
 AppId=pqfs.x64
 #endif
 AppName=pqfs
-AppVersion=0.1.0-alpha.7
-VersionInfoVersion=0.1.0.7
+AppVersion=0.1.0-alpha.8
+VersionInfoVersion=0.1.0.8
+UsePreviousTasks=no
 DefaultDirName={localappdata}\Programs\pqfs
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
@@ -27,8 +28,8 @@ DisableProgramGroupPage=yes
 WizardStyle=modern
 
 [Tasks]
-Name: winfsp; Description: "Install or upgrade WinFsp 2.2 for drive mounts (requires administrator approval)"; Check: OfferWinFsp; Flags: unchecked dontinheritcheck
-Name: associate; Description: "Open .pqfs containers with pqfs in Explorer"; Flags: unchecked
+Name: winfsp; Description: "Install or upgrade WinFsp 2.2 for drive mounts (requires administrator approval)"; Check: OfferWinFsp
+Name: associate; Description: "Open .pqfs containers with pqfs in Explorer"
 
 [Files]
 Source: ".tools\winfsp.msi"; Flags: dontcopy
@@ -63,6 +64,9 @@ end;
 function OfferWinFsp: Boolean;
 begin
   Result := not CompatibleWinFsp;
+#ifdef Smoke
+  if ExpandConstant('{param:SimulateMissing|0}') = '1' then Result := True;
+#endif
 end;
 
 function ExtractVerifiedMSI: String;
@@ -82,7 +86,9 @@ begin
   Result := '';
 #ifdef Smoke
   MSI := ExtractVerifiedMSI;
-  if not CompatibleWinFsp then exit;
+  if WizardIsTaskSelected('winfsp') then Log('Selected WinFsp');
+  if WizardIsTaskSelected('associate') then Log('Selected association');
+  if OfferWinFsp then exit;
 #endif
   if CompatibleWinFsp then begin
     Log('Reusing compatible WinFsp');

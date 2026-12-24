@@ -170,9 +170,14 @@ refresh and coordinated shutdown with an unmount-all option.
 
 ## Distribution and licensing
 
-| Planned artifact | Scope |
+[v0.1.0-alpha.7](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.7)
+is the first public Windows x64 prerelease. Both Windows executables are
+unsigned. The CLI ships with the manager in both binary packages.
+
+| Published artifact | Scope |
 | --- | --- |
-| pqfs-cli-x64.exe | Standalone command line, usable without WinFsp |
+| pqfs-source.zip | Release source, build scripts and Go dependency sources |
+| SHA256SUMS.txt | SHA-256 digests for all three packages |
 | pqfs-portable-x64.zip | Portable app and CLI, optional installed runtime for mounting |
 | pqfs-setup-x64.exe | Windows x64 prerelease with bundled WinFsp 2.2 and optional shell integration |
 
@@ -202,6 +207,10 @@ and NAVIMATICS LLC signature before embedding. Setup checks the extracted
 digest before launching Windows Installer with consent. It checks the DLL
 file version only. Mount still validates the runtime. Uninstall leaves
 the shared driver alone. Login startup remains future work.
+
+Alpha 8 preselects Explorer association and, when needed, WinFsp on
+each setup run. Both can be deselected. The smoke test simulates a
+missing runtime to check defaults and opt-out before testing local detection.
 
 Run installer_smoke.ps1 after packaging. Its test build skips Explorer,
 Start menu and uninstall registration and never launches the driver MSI.

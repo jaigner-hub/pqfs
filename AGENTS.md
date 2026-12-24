@@ -1,6 +1,6 @@
 # Working on pqfs
 
-pqfs is an experimental filesystem with Linux FUSE and a native Windows CLI and drive mounts backed by a single age-encrypted
+pqfs is an experimental filesystem with Linux FUSE and a native Windows CLI, manager and drive mounts backed by a single age-encrypted
 container. Use disposable data for development. See [README.md](README.md) for
 the CLI, threat model, and current limits.
 
@@ -39,6 +39,13 @@ packaging binaries or bundling WinFsp.
   per-user/session local control pipes, busy checks and idle locking.
   Keep WinFsp loading behind explicit mount
   requests. `mount_disabled_windows.go` keeps other builds storage-only.
+- `gui_windows.go` owns the manager, tray, single-instance activation,
+  Explorer launch and v4 actions. `dialogs_windows.go` provides native
+  dialogs. `association_windows.go` manages per-user Explorer registration.
+  `internal/guiassets` holds the manifest and icon.
+- `build.ps1` builds the CLI and optional GUI. `package.ps1` verifies
+  WinFsp and stages notices for `pqfs.iss`. `installer_smoke.ps1` exercises
+  a disposable installer build.
 - `files_linux.go` and `files_windows.go` handle private creation, locking,
   replacement handles and publication. The corresponding `prompt_*.go`
   files handle controlling terminals and consoles.
@@ -58,7 +65,9 @@ and administrator privileges are unnecessary for the storage CLI.
 ```powershell
 if (Test-Path .tools/go/bin/go.exe) { $env:Path = "$PWD\.tools\go\bin;$env:Path" }
 $env:CGO_ENABLED = "0"
-go build -o pqfs.exe .
+$env:GOOS = 'windows'
+$env:GOARCH = 'amd64'
+go build -trimpath -o pqfs.exe .
 go test ./...
 go vet ./...
 python windows_smoke.py
@@ -72,7 +81,7 @@ PowerShell. This exchanges v2, v3 and v4 containers sequentially. Never
 rely on Windows locks and WSL flock coordinating concurrent access.
 
 For live Windows tests, use the x64 pure-Go build, WinFsp 2.2 and a free
-drive letter. The Go test mounts a populated v2 volume. The console test
+drive letter. The Go test mounts a populated v2 volume and checks mapped-file cleanup and final release. The console test
 mounts disposable v4 data, checks locking, exercises writable operations,
 remounts read-only and kills its own foreground worker after fsync to test
 recovery. It also checks background readiness, startup errors, status,
@@ -102,16 +111,47 @@ desktop and disposable data. Omit PQFS_TEST_WINFSP to skip live GUI mounts.
 $env:CGO_ENABLED = '0'
 $env:PQFS_TEST_GUI = '1'
 $env:PQFS_TEST_WINFSP = '1'
-.\.tools\go\bin\go.exe test -tags pqfsgui -run TestNativePanel -count=1 -timeout 60s
+go test -tags pqfsgui -run TestNativePanel -count=1 -timeout 60s
 Remove-Item Env:PQFS_TEST_GUI, Env:PQFS_TEST_WINFSP
 python windows_smoke.py --stress --wsl
 ```
+
+To exercise Explorer, also set `$env:PQFS_TEST_EXPLORER = '1'` before the
+native panel test and remove it afterward. With all three flags set, the
+test runs on the interactive desktop, opens the disposable mounted root,
+checks repeat activation and closes its Explorer window. Leave this flag
+unset for the private desktop test. Keep Browse selection-only. A .pqfs
+activation should open an existing mount or prompt before mounting on a
+free letter with the current read-only and idle settings. Recheck the
+selected device and worker before opening Explorer.
 
 Stress tests require WinFsp and intentionally kill foreground test workers
 during writes. Omit --wsl to skip Linux verification. Test Explorer registration through TestAssociation with its disposable
 registry root. Keep live registration opt-in. Check tray hide and
 restore manually on an Explorer desktop. Detach may ignore only desktop
 shell root handles, including watches. Keep unknown openers busy.
+WinFsp FlushOnCleanup reports cleanup before final Release. Keep each
+file pinned and busy until Release, including mapped files. Manual detach
+may retry zero-access opens for matching cleaned-up desktop Explorer files
+on the original device outside the volume mutex. Never probe on idle
+detach. Keep the device check on every retry. Exit leaves independent
+workers running. Unmount drives and exit the manager before upgrading.
+
+### Windows packaging and releases
+
+With Inno Setup 7 installed, run `.\package.ps1` then `.\installer_smoke.ps1`.
+The first script builds and tests both programs, verifies the pinned
+official MSI digest and Authenticode publisher, and produces the unsigned
+`dist\pqfs-setup-x64.exe`. The smoke build checks extraction, digest
+rejection, installation, reinstall and removal without running the MSI
+or registering Explorer actions. Test those paths separately on a clean VM.
+
+For releases, build from a clean commit and match the tag to AppVersion
+in `pqfs.iss`. Check both binaries with `go version -m`. The portable ZIP,
+source archive and SHA256SUMS.txt are separate packaging steps. Include
+both executables, README, licenses and notices in the portable ZIP. Ship
+matching source, build scripts and dependency sources. Verify the published
+tag and asset digests. Keep generated assets in ignored directories.
 
 ### Linux
 

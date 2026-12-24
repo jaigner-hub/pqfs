@@ -4,27 +4,48 @@ An experimental filesystem in one encrypted file. Linux supports FUSE mounts. Wi
 
 [License](#license) - GPL-3.0-only
 
-## Windows installer preview
+## Windows x64 downloads
+
+[Download v0.1.0-alpha.8 on GitHub](https://github.com/jaigner-hub/pqfs/releases/tag/v0.1.0-alpha.8).
+This prerelease is unsigned. Windows SmartScreen may warn when you run it.
+
+- **pqfs-setup-x64.exe** installs the manager and CLI and includes the optional WinFsp installer.
+- **pqfs-portable-x64.zip** contains both programs and notices. Extract the whole ZIP and run `pqfs-gui.exe`. Drive mounts still require an installed WinFsp runtime.
+- **pqfs-source.zip** contains the release source in `pqfs/` and Go dependency sources in `go-dependencies/`.
+- **SHA256SUMS.txt** lists the three package digests. Compare the output of `Get-FileHash .\pqfs-setup-x64.exe -Algorithm SHA256` with the installer entry before running it.
+
+### Installation and upgrades
 
 Run `pqfs-setup-x64.exe` as your normal user. Setup installs the manager
 and CLI under `%LOCALAPPDATA%\Programs\pqfs` and adds a Start menu shortcut.
-Explorer registration is optional. For drive mounts, select WinFsp when
-offered and approve its separate installer. The official WinFsp 2.2 MSI
+Starting with alpha.8, Explorer registration and WinFsp are checked by
+default when offered, including on upgrades. Clear either box to skip it.
+Approve the separate WinFsp
+installer for drive mounts. The official WinFsp 2.2 MSI
 is included for offline use. Setup reuses an existing 2.x x64 DLL from
 2.2 onward. Storage commands work without the driver.
 
 Unmount all drives and exit the tray manager before upgrading or removing
-pqfs. Uninstall leaves WinFsp, containers and keys in place.
+pqfs. If a pqfs process remains, check `.\pqfs.exe status` from the install
+directory. A background worker may still serve an unlocked drive. Close
+files and use `.\pqfs.exe unmount P:` with its actual letter. Avoid killing
+workers. Uninstall leaves WinFsp, containers and keys in place.
+
+### Building the installer from source
 
 Build with Inno Setup 7 and `.\package.ps1` from PowerShell. The first
 build downloads the pinned MSI and license. The script verifies the MSI
 signature, publisher and SHA-256, runs both Windows builds and checks,
-and writes the unsigned installer to `dist`.
+and writes the unsigned installer to `dist`. Run `.\installer_smoke.ps1`
+afterward to test a disposable install, reinstall, uninstall and MSI
+digest rejection without installing a driver.
 
 ## Windows storage CLI
 
-Use a modern x64 Windows system, Go 1.26.12 or newer and a trusted local NTFS
-directory. Run these commands from PowerShell with fresh disposable filenames.
+For an installed or portable copy, open PowerShell in the folder containing
+`pqfs.exe` and skip the build step. Building from source requires Go 1.26.12
+or newer. Use modern x64 Windows, a trusted local NTFS directory and fresh
+disposable filenames.
 
 ```powershell
 .\build.ps1
@@ -56,7 +77,7 @@ aliases, alternate data streams and synchronized directories. See
 
 ### Experimental Windows drives
 
-Build as above on x64. Install [WinFsp](https://winfsp.dev/rel/) 2.2
+For drive mounts, install [WinFsp](https://winfsp.dev/rel/) 2.2
 (tested) or a later 2.x version for mounting. The mount command checks the
 machine installation, runtime exports, version and driver before prompting.
 Offline commands leave the DLL unloaded.
@@ -118,7 +139,7 @@ under its [MIT license](LICENSE.go-winio).
 
 ### Experimental Windows manager
 
-Build both x64 programs with CGO disabled and launch the manager from PowerShell.
+Launch **pqfs** from Start or run the extracted `pqfs-gui.exe`. To build and launch from source, use PowerShell.
 
 ```powershell
 .\build.ps1 -Gui -Test
@@ -204,7 +225,7 @@ mkdir -m 700 -p ~/.config/pqfs ~/pqfs-mnt
 
 ## Command reference
 
-Run these commands with `./pqfs` from the build directory. Where `[KEY]` appears, omit it for v4 and supply the separate identity file for v1–v3.
+Use `./pqfs` on Linux or `.\pqfs.exe` on Windows. For Windows mounts, replace `MOUNTPOINT` with a drive letter such as `P:` or use `auto` when mounting. Where `[KEY]` appears, omit it for v4 and supply the separate identity file for v1–v3.
 
 | Command | Purpose |
 | --- | --- |
@@ -243,7 +264,7 @@ Use either option independently or combine them with `--foreground`. Read-only m
 
 Idle unmounting is off by default. Supply a positive Go duration such as `30s`, `15m` or `1h30m`. Filesystem requests reaching pqfs reset the timer, including directory listings and metadata lookups. Background tools can keep the mount active. When the timer expires, pqfs requests a normal unmount. If files are open or a process is in the directory, the mount can stay accessible. The worker retries after another idle interval (at least one second). For immediate closure, leave the directory, close files and use `pqfs unmount`.
 
-## Mount management and space usage
+## Linux mount management and shared space usage
 
 - `pqfs status` lists pqfs mounts visible in the current Linux mount namespace. It reads procfs without a key. The mount source exposes the format, PID and lock descriptor number. The container path comes from the worker’s open lock descriptor. Missing details appear as `-` on older mounts or when procfs access is restricted.
 - `pqfs unmount MOUNTPOINT` checks for a pqfs mount before calling `fusermount3 -u`. It refuses unrelated or stacked mounts. Close open files first. You can also use it to detach a disconnected pqfs mount after a worker crash.
@@ -320,8 +341,8 @@ The Go benchmarks compare a 4 KiB overwrite with 0, 1, 8 or 20 MiB of other file
 ## Design and limits
 
 - [age hybrid identities](https://pkg.go.dev/filippo.io/age#HybridIdentity) use ML-KEM-768 and X25519 together to protect the file key. The Go library handles authenticated payload encryption. No standalone age executable is needed.
-- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree. In v1 and v2 each mutation writes a private temporary file, syncs it, and atomically replaces the container. A directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
-- Only regular files and directories are supported. Names must be UTF-8 and nesting is limited to 128 levels. Permissions are fixed at 0600 and 0700. Timestamps, ownership changes, links, and extended attributes are not persisted.
+- [go-fuse](https://pkg.go.dev/github.com/hanwen/go-fuse/v2/fs) exposes the mounted tree on Linux. Windows uses cgofuse and WinFsp. In v1 and v2 each mutation writes a private temporary file, syncs it, and atomically replaces the container. On Linux, a directory sync failure logs a durability warning after publication. A series of writes is not a single transaction.
+- Only regular files and directories are supported. Names must be UTF-8 and nesting is limited to 128 levels. Linux permissions are fixed at 0600 for files and 0700 for directories on writable mounts. Windows uses a current-user access list. Timestamps, ownership changes, links, and extended attributes are not persisted.
 - Use one local path in a trusted directory. Keep the adjacent .lock file in place. Avoid hard links, concurrent external modifications, and cloud sync during use. The lock coordinates pqfs mounts by path.
 - File names and contents are encrypted at rest. Container size and update timing remain visible. V2 through v4 also expose format and message boundaries that can reveal file sizes. Comparing versions can reveal unchanged chunks. Plaintext can reach swap, crash dumps, or application caches. The host and mounting user must be trusted.
 - age does not authenticate the sender or prevent rollback. Anyone with the recipient public key can construct a replacement. The check command verifies decryption and format, not provenance or freshness. This prototype has not undergone a security audit.
